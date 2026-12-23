@@ -77,14 +77,13 @@ wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/r
 Автообновление включается в настройках Mesh (по умолчанию выключено, интервал — один день).
 Установщик скачивайте из `main`.
 
-Все 98 наборов (294 пакета) собраны и проверены на SDK 23.05.6, 24.10.8 и 25.12.7.
-Испытания версии на реальных роутерах ещё впереди; SNAPSHOT не поддерживается.
+Доступно 98 наборов (294 пакета). SNAPSHOT не поддерживается.
 
 ## Документация
 
 Подробная документация — [docs/README.md](docs/README.md).
 
-[Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md) · [Проверки](qa/README.md).
+[Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md).
 
 ## Лицензия
 
@@ -171,14 +170,13 @@ Controller and node packages are distributed through signed feeds at
 Automatic updates can be enabled in Mesh settings (disabled by default; default interval: one day).
 Download the installer from `main`.
 
-All 98 package sets (294 packages) were built and verified using SDKs 23.05.6, 24.10.8 and 25.12.7.
-Hardware testing of this release is still pending; SNAPSHOT is not supported.
+98 package sets (294 packages) are available. SNAPSHOT is not supported.
 
 ## Documentation
 
 Full documentation (in Russian) — [docs/README.md](docs/README.md).
 
-[User guide](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md) · [QA](qa/README.md).
+[User guide](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md).
 
 ## License
 
