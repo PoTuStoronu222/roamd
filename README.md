@@ -1,107 +1,185 @@
 <a id="ru"></a>
-# roamd — роуминг Wi-Fi и Mesh для OpenWrt
+
+# roamd — бесшовный роуминг Wi-Fi для OpenWrt
 
 **RU** | [EN](#en)
 
-Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd). Проект сохраняет исходную архитектуру, историю и лицензию Apache-2.0; не требует Freenetic.
+Клиент цепляется за дальнюю точку и не уходит на ближнюю, держит 2,4 ГГц рядом с
+пустым 5 ГГц, а при переходе рвёт соединение на несколько секунд. `roamd` помогает решить эти проблемы на стандартном OpenWrt: без `usteer`, `dawn` и ручной настройки параметров роуминга.
 
-[![QA](https://github.com/PoTuStoronu222/roamd/actions/workflows/qa.yml/badge.svg?branch=dev%2Fstandalone-roamd)](https://github.com/PoTuStoronu222/roamd/actions/workflows/qa.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), не требующий Freenetic.
 
-## Возможности
+[![Release](https://img.shields.io/github/v/release/PoTuStoronu222/roamd)](https://github.com/PoTuStoronu222/roamd/releases/latest) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-- 802.11k/v/r, управление переходами между 2,4 и 5 ГГц и между точками доступа, если клиент поддерживает соответствующие механизмы.
-- Mesh с единым контроллером, профилями Wi-Fi, списком клиентов и журналом переходов, проводным или беспроводным транспортом.
-- `roamd` (демон на C), `luci-app-roamd` (Сеть → Роуминг Wi-Fi), `luci-i18n-roamd-ru` (русский перевод).
+## Что это
 
-## Состояние форка
+Два пакета:
 
-**1.3.2-r1**: 98 подписанных наборов пакетов для OpenWrt 23.05 (31 архитектура, IPK), 24.10 (34, IPK) и 25.12 (33, APK). Сборка и проверки пакетов выполнены на SDK 23.05.6, 24.10.8 и 25.12.7. SNAPSHOT не поддерживается. Проверки на реальных роутерах после выпуска ещё не завершены.
+* **`roamd`** — демон на C: band steering, 802.11v BSS Transition Management,
+  синхронизация 802.11k Neighbor Report, автонастройка 802.11r.
+* **`luci-app-roamd`** — страница настройки в LuCI (**Сеть → Роуминг Wi-Fi**),
+  русский перевод — отдельным пакетом `luci-i18n-roamd-ru`.
 
-[Тестовая ветка](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [Сборки QA](https://github.com/PoTuStoronu222/roamd/actions) · [Релизы](https://github.com/PoTuStoronu222/roamd/releases)
+## Что делает
+
+| Механизм | Назначение |
+|---|---|
+| Band steering | Не отвечает клиенту в непредпочитаемом диапазоне, пока доступен предпочитаемый |
+| 802.11v BTM | Просит подключённого клиента перейти в другой диапазон |
+| 802.11k | Точки обмениваются Neighbor Report — клиент находит соседа без полного сканирования |
+| 802.11k Beacon Request | Демон просит клиента измерить второй диапазон: решение по реальному RSSI |
+| 802.11r | Быстрый переход без повторной аутентификации |
+| Мастер настройки | Создаёт готовую сеть с роумингом по имени, шифрованию и паролю |
+| Автонастройка | Опции 802.11k/v/r прописываются в `/etc/config/wireless` сами |
+
+Пороги подобраны консервативно, чтобы снизить риск ухудшения связи и лишних переключений.
+Фактический переход зависит от поддержки механизмов роуминга клиентом.
+
+Кроме роуминга внутри одного роутера, `roamd` объединяет несколько устройств OpenWrt
+в **Mesh Wi-Fi-систему** — вкладка **MESH** в LuCI: захват устройства из локальной
+сети, раскатка профиля на узлы, общая таблица клиентов и журнал переходов. Узел
+становится обычной точкой доступа в единой подсети — без своего DHCP и NAT, пакеты
+на него контроллер ставит сам, под его ветку и архитектуру. Связь узлов — кабелем
+или по скрытой беспроводной транспортной сети. Один бинарник совмещает обе роли.
 
 ## Быстрый старт
 
-Одна и та же команда подходит для новой установки и обновления ранее установленного roamd (не удаляйте старый пакет и не сбрасывайте Mesh):
+Нужен OpenWrt ветки 23.05, 24.10 или 25.12 и два радиоинтерфейса разных диапазонов.
+На роутере по SSH:
 
 ```sh
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
 ```
 
-Скачивайте установщик именно из `main`; архив исходного кода тега фиксирует состояние до открытия фида. Команда сохраняет штатный конфигурационный файл `/etc/config/roamd` при обновлении. Перед обновлением рабочего роутера сохраните резервную копию настроек; служба роуминга перезапускается, возможен краткий перерыв Wi-Fi.
+Скрипт определит ветку и архитектуру, подключит подписанный репозиторий этого форка и
+установит пакеты штатным `opkg` или `apk`. Та же команда обновляет уже установленный roamd,
+сохраняя штатный конфигурационный файл `/etc/config/roamd`. Удалять прежний пакет или заново
+добавлять узлы Mesh не нужно. Перед обновлением сохраните резервную копию настроек:
+возможен краткий перерыв Wi-Fi.
 
-Для проверки платформы без изменения настроек:
+Служба добавляется в автозагрузку и автоматически настраивает 802.11k/v/r. Если сеть
+с одинаковыми именем, шифрованием и паролем на обоих диапазонах уже настроена, мастер не нужен.
+Иначе откройте **Сеть → Роуминг Wi-Fi** и нажмите **Создать сеть с роумингом…**.
+Подробные требования, в том числе к hostapd/wpad, приведены в [руководстве](docs/USER_GUIDE.md).
 
-```sh
-. /etc/openwrt_release
-printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
-```
+## Версия и обновления
 
-Сборка для разработчиков: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (официальный SDK, контроль SHA-256). Все установки и обновления должны использовать подписанные пакеты и корректный фид версии/архитектуры; отключение проверки подписи не требуется.
+[**1.3.2-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1) · [Что нового](CHANGELOG.md)
 
-## Откуда берутся пакеты и обновления
+| OpenWrt | Формат | Архитектур |
+|---|---|---:|
+| 23.05 | IPK | 31 |
+| 24.10 | IPK | 34 |
+| 25.12 | APK | 33 |
 
-Установщик выбирает ветку OpenWrt и архитектуру из системы. Источник: `https://potustoronu222.github.io/roamd/feed-<ветка>-<архитектура>`. Демон получает пакеты для контроллера и узлов оттуда же, проверяя подписанный список и SHA-256 каждого файла. Автообновление включается в настройках Mesh (по умолчанию отключено); интервал по умолчанию — один день.
+Пакеты для контроллера и узлов поступают из подписанных фидов
+`https://potustoronu222.github.io/roamd/feed-<ветка>-<архитектура>`.
+Автообновление включается в настройках Mesh (по умолчанию выключено, интервал — один день).
+Установщик скачивайте из `main`.
+
+Все 98 наборов (294 пакета) собраны и проверены на SDK 23.05.6, 24.10.8 и 25.12.7.
+Испытания версии на реальных роутерах ещё впереди; SNAPSHOT не поддерживается.
 
 ## Документация
 
-[Изменения 1.3.2-r1](CHANGELOG.md) · [Скачать 1.3.2-r1](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1)
+Подробная документация — [docs/README.md](docs/README.md).
 
-[Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md) · [QA](qa/README.md).
+[Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md) · [Проверки](qa/README.md).
 
-## Лицензия и авторство
+## Лицензия
 
-[Apache-2.0](LICENSE), оригинальный автор [Ground-Zerro](https://github.com/Ground-Zerro). Изменения самостоятельного форка ведутся в этом репозитории.
+Apache-2.0, см. [LICENSE](LICENSE). Оригинальный автор — [Ground-Zerro](https://github.com/Ground-Zerro).
 
 ---
+
 <a id="en"></a>
 
-# roamd — Wi-Fi roaming and Mesh for OpenWrt
+# roamd — seamless Wi-Fi roaming for OpenWrt
 
 [RU](#ru) | **EN**
 
-Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), preserving its history and Apache-2.0 license. Freenetic is not required.
+A client clings to a distant access point instead of moving to the near one, stays on
+2.4 GHz next to an idle 5 GHz band, and drops the link for several seconds when it finally
+switches. `roamd` helps address these problems on stock OpenWrt, without `usteer`, `dawn` or manually tuning roaming parameters.
 
-## Features
+Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), with no Freenetic dependency.
 
-- 802.11k/v/r assisted roaming across 2.4 and 5 GHz and between access points, subject to client support.
-- Mesh controller, Wi-Fi profile synchronization, clients and roaming log, wired or wireless transport.
-- `roamd` (C daemon), `luci-app-roamd` (Network → Wi-Fi Roaming), `luci-i18n-roamd-ru` (Russian translation).
+[![Release](https://img.shields.io/github/v/release/PoTuStoronu222/roamd)](https://github.com/PoTuStoronu222/roamd/releases/latest) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-## Status
+## What it is
 
-**1.3.2-r1**: 98 signed package sets for OpenWrt 23.05 (31 architectures, IPK), 24.10 (34, IPK), and 25.12 (33, APK). Builds and package verification used SDKs 23.05.6, 24.10.8 and 25.12.7. SNAPSHOT is not supported. Post-release hardware testing has not yet been completed.
+Two packages:
 
-[Development branch](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [QA builds](https://github.com/PoTuStoronu222/roamd/actions) · [Releases](https://github.com/PoTuStoronu222/roamd/releases)
+* **`roamd`** — a daemon written in C: band steering, 802.11v BSS Transition Management,
+  802.11k Neighbor Report synchronisation, automatic 802.11r setup.
+* **`luci-app-roamd`** — the settings page in LuCI (**Network → Wi-Fi Roaming**);
+  the Russian translation ships separately as `luci-i18n-roamd-ru`.
+
+## What it does
+
+| Mechanism | Purpose |
+|---|---|
+| Band steering | Does not answer a client on the non-preferred band while the preferred one is available |
+| 802.11v BTM | Asks a connected client to move to the other band |
+| 802.11k | Access points exchange Neighbor Reports — a client finds its neighbour without a full scan |
+| 802.11k Beacon Request | The daemon asks the client to measure the other band: the decision is made on real RSSI |
+| 802.11r | Fast transition without a full reauthentication |
+| Setup wizard | Creates a ready roaming network from a name, an encryption type and a password |
+| Automatic configuration | The 802.11k/v/r options are written into `/etc/config/wireless` for you |
+
+Thresholds are deliberately conservative to reduce unnecessary transitions and the risk of a weaker link.
+Actual roaming depends on client support.
+
+Beyond roaming inside a single router, `roamd` joins several OpenWrt devices into a
+**Mesh Wi-Fi system** — the **MESH** tab in LuCI: capturing a device from the local network,
+rolling the profile out to the nodes, a shared client table and a transition log. A node
+becomes a standard access point in one common subnet — with no DHCP or NAT of its own; the
+controller installs the packages on it itself, matching the node's branch and architecture.
+Nodes are linked by cable or over a hidden wireless backhaul. One binary covers both roles.
 
 ## Quick start
 
-Use the same command for a new installation or an upgrade (do not uninstall the existing roamd package or reset Mesh):
+You need OpenWrt 23.05, 24.10 or 25.12 and two radios on different bands. On the router via SSH:
 
 ```sh
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
 ```
 
-Download the installer from `main`; the tagged source archive records the state before the feeds were enabled. The standard package upgrade preserves `/etc/config/roamd`. Back up settings before upgrading a production router; the roaming service restarts and Wi-Fi may briefly be interrupted.
+The script detects the branch and architecture, configures this fork's signed repository and
+installs packages using the system's own `opkg` or `apk`. Running the same command upgrades
+existing roamd packages while preserving the standard `/etc/config/roamd` configuration file.
+Do not uninstall the existing package or re-enroll Mesh nodes just to upgrade.
+Back up settings before updating; Wi-Fi may briefly be interrupted.
 
-Read-only platform check:
+The service is added to autostart and automatically configures 802.11k/v/r. If both bands
+already share the same SSID, encryption and password, the setup wizard is unnecessary.
+Otherwise, open **Network → Wi-Fi Roaming** and choose **Create a roaming network…**.
+See the [user guide (RU)](docs/USER_GUIDE.md) for requirements, including hostapd/wpad.
 
-```sh
-. /etc/openwrt_release
-printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
-```
+## Version and updates
 
-Developer build: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (official SDK, SHA-256 checked). Install and upgrade only signed packages for the matching release and architecture; signature checks must remain enabled.
+[**1.3.2-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1) · [Changelog](CHANGELOG.md)
 
-## Package and update source
+| OpenWrt | Format | Architectures |
+|---|---|---:|
+| 23.05 | IPK | 31 |
+| 24.10 | IPK | 34 |
+| 25.12 | APK | 33 |
 
-The installer selects the OpenWrt branch and package architecture. Feed: `https://potustoronu222.github.io/roamd/feed-<branch>-<architecture>`. The controller retrieves its own and node packages from the same feed, verifying the signed manifest and each complete file SHA-256. Enable automatic updates in Mesh settings (disabled by default; default interval: one day).
+Controller and node packages are distributed through signed feeds at
+`https://potustoronu222.github.io/roamd/feed-<branch>-<architecture>`.
+Automatic updates can be enabled in Mesh settings (disabled by default; default interval: one day).
+Download the installer from `main`.
+
+All 98 package sets (294 packages) were built and verified using SDKs 23.05.6, 24.10.8 and 25.12.7.
+Hardware testing of this release is still pending; SNAPSHOT is not supported.
 
 ## Documentation
 
-[1.3.2-r1 changelog](CHANGELOG.md) · [Download 1.3.2-r1](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1)
+Full documentation (in Russian) — [docs/README.md](docs/README.md).
 
-[User guide (RU)](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md) · [QA](qa/README.md).
+[User guide](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md) · [QA](qa/README.md).
 
-## License and attribution
+## License
 
-[Apache-2.0](LICENSE), original author [Ground-Zerro](https://github.com/Ground-Zerro). This repository maintains the independent fork.
+Apache-2.0, see [LICENSE](LICENSE). Original author — [Ground-Zerro](https://github.com/Ground-Zerro).
