@@ -27,7 +27,7 @@
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
 ```
 
-Команда сохраняет штатный конфигурационный файл `/etc/config/roamd` при обновлении. Перед обновлением рабочего роутера сохраните резервную копию настроек; служба роуминга перезапускается, возможен краткий перерыв Wi-Fi.
+Скачивайте установщик именно из `main`; архив исходного кода тега фиксирует состояние до открытия фида. Команда сохраняет штатный конфигурационный файл `/etc/config/roamd` при обновлении. Перед обновлением рабочего роутера сохраните резервную копию настроек; служба роуминга перезапускается, возможен краткий перерыв Wi-Fi.
 
 Для проверки платформы без изменения настроек:
 
@@ -44,7 +44,7 @@ printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
 
 ## Документация
 
-[Изменения 1.3.2-r1](CHANGELOG.md) · [Релизы](https://github.com/PoTuStoronu222/roamd/releases)
+[Изменения 1.3.2-r1](CHANGELOG.md) · [Скачать 1.3.2-r1](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1)
 
 [Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md) · [QA](qa/README.md).
 
@@ -81,7 +81,7 @@ Use the same command for a new installation or an upgrade (do not uninstall the 
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
 ```
 
-The standard package upgrade preserves `/etc/config/roamd`. Back up settings before upgrading a production router; the roaming service restarts and Wi-Fi may briefly be interrupted.
+Download the installer from `main`; the tagged source archive records the state before the feeds were enabled. The standard package upgrade preserves `/etc/config/roamd`. Back up settings before upgrading a production router; the roaming service restarts and Wi-Fi may briefly be interrupted.
 
 Read-only platform check:
 
@@ -98,7 +98,7 @@ The installer selects the OpenWrt branch and package architecture. Feed: `https:
 
 ## Documentation
 
-[1.3.2-r1 changelog](CHANGELOG.md) · [Releases](https://github.com/PoTuStoronu222/roamd/releases)
+[1.3.2-r1 changelog](CHANGELOG.md) · [Download 1.3.2-r1](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1)
 
 [User guide (RU)](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md) · [QA](qa/README.md).
 
