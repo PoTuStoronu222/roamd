@@ -334,7 +334,7 @@ static bool self_install(const char *branch, const char *arch, const char *name)
 
 	if (mesh_sys_apk())
 		snprintf(cmd, sizeof(cmd),
-			 "apk add --repositories-file /dev/null '%s'", path);
+			 "apk add '%s'", path);
 	else
 		snprintf(cmd, sizeof(cmd), "opkg install --force-reinstall '%s'", path);
 
@@ -346,7 +346,7 @@ static bool self_install(const char *branch, const char *arch, const char *name)
 	return mesh_run(argv, -1, NULL, 0, 240000) == 0;
 }
 
-static bool self_outdated(const char *branch, const char *arch, const char *name,
+static int self_outdated(const char *branch, const char *arch, const char *name,
 			  char *have, size_t len)
 {
 	struct mesh_pkg_meta meta;
@@ -355,7 +355,7 @@ static bool self_outdated(const char *branch, const char *arch, const char *name
 		return false;
 
 	if (!mesh_pkg_sync(branch, arch, name) || !mesh_pkg_known(branch, arch, name, &meta))
-		return false;
+		return -1;
 
 	return mesh_pkg_newer(have, meta.version) > 0;
 }
@@ -376,12 +376,19 @@ int mesh_self_update(const char *task)
 	}
 
 	for (i = 0; i < MESH_PKG_COUNT; i++) {
-		if (!self_outdated(branch, arch, mesh_pkg_names[i], have, sizeof(have)))
+		int outdated = self_outdated(branch, arch, mesh_pkg_names[i], have, sizeof(have));
+
+		if (outdated < 0) {
+			mesh_task_report(task, "check", "error", "signed package index unavailable");
+			record_result("error");
+			return 1;
+		}
+		if (!outdated)
 			continue;
 
 		if (!self_install(branch, arch, mesh_pkg_names[i])) {
 			mesh_task_report(task, "update", "error", "package installation failed");
-
+			record_result("error");
 			return 1;
 		}
 
@@ -519,7 +526,14 @@ int mesh_autoupdate_task(const char *phase, const char *task)
 	}
 
 	for (i = 0; i < MESH_PKG_COUNT; i++) {
-		if (!self_outdated(branch, arch, mesh_pkg_names[i], have, sizeof(have)))
+		int outdated = self_outdated(branch, arch, mesh_pkg_names[i], have, sizeof(have));
+
+		if (outdated < 0) {
+			mesh_task_report(task, "check", "error", "signed package index unavailable");
+			record_result("error");
+			return 1;
+		}
+		if (!outdated)
 			continue;
 
 		if (!updated)
@@ -528,7 +542,7 @@ int mesh_autoupdate_task(const char *phase, const char *task)
 
 		if (!self_install(branch, arch, mesh_pkg_names[i])) {
 			mesh_task_report(task, "update", "error", "package installation failed");
-
+			record_result("error");
 			return 1;
 		}
 

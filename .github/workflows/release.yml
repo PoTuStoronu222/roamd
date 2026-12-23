@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: roamd-publication
+  cancel-in-progress: false
+
 jobs:
   matrix:
     name: Build matrix
@@ -25,21 +29,21 @@ jobs:
       - uses: actions/checkout@v7
 
       - id: build
+        env:
+          WANTED_BRANCHES: ${{ inputs.branches }}
         run: |
           grep -qx 'FORK_RELEASE_READY=1' install.sh || { echo "Development fork: release disabled" >&2; exit 1; }
-          wanted="${{ github.event.inputs.branches }}"
-          [ -n "$wanted" ] || wanted=$(awk '{ print $1 }' targets/branches.txt)
-
-          {
-            printf 'jobs='
-            {
-              for branch in $wanted; do
-                release=$(awk -v b="$branch" '$1 == b { print $2 }' targets/branches.txt)
-                [ -n "$release" ] || { echo "неизвестная ветка $branch" >&2; exit 1; }
-                awk -v b="$branch" -v r="$release" '{ printf "{\"branch\":\"%s\",\"release\":\"%s\",\"arch\":\"%s\"}\n", b, r, $1 }' "targets/$branch.txt"
-              done
-            } | paste -sd, - | sed 's/^/[/; s/$/]/'
-          } >> "$GITHUB_OUTPUT"
+          wanted="${WANTED_BRANCHES}"
+          python3 qa/matrix.py all > /tmp/roamd-jobs.json
+          python3 - "$wanted" <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json,sys
+          jobs=json.load(open('/tmp/roamd-jobs.json'))
+          wanted=set(sys.argv[1].split())
+          assert wanted <= {j['branch'] for j in jobs}, wanted
+          selected=[j for j in jobs if not wanted or j['branch'] in wanted]
+          assert selected
+          print('jobs='+json.dumps(selected,separators=(',',':')))
+          PYTHON
 
           version="$(sed -n 's/^PKG_VERSION:=//p' package/roamd/Makefile)"
           test -n "$version"
@@ -100,6 +104,7 @@ jobs:
         run: |
           umask 077
           mkdir -m 700 -p /tmp/keys
+          test -n "$USIGN_SECRET" || { echo "manifest signing key missing" >&2; exit 1; }
           if [ "${{ matrix.branch }}" = "25.12" ]; then
             test -n "$APK_SIGN_KEY" || { echo "APK signing key missing" >&2; exit 1; }
           else
@@ -113,6 +118,9 @@ jobs:
         run: |
           trap 'rm -rf /tmp/keys' EXIT
           ./repo.sh index-feed ${{ matrix.branch }} ${{ matrix.arch }} /tmp/keys
+
+      - name: Verify signed installer feed
+        run: sh qa/test-feed-preflight.sh "$PWD/build/sdk-${{ matrix.release }}-$(echo '${{ matrix.target }}' | tr / -)/staging_dir/host/bin" "$PWD/dist/${{ matrix.branch }}/${{ matrix.arch }}" "${{ matrix.branch }}" "${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v7
         with:

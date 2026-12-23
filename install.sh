@@ -42,7 +42,10 @@ check_system() {
 			;;
 	esac
 
+	case "$ARCH" in ''|*[!a-zA-Z0-9_-]*) err "Некорректная архитектура"; exit 1 ;; esac
 	[ -n "$ARCH" ] || { err "Не удалось определить архитектуру устройства"; exit 1; }
+
+	case "$BRANCH:$PKG_IS_APK" in 23.05:0|24.10:0|25.12:1) ;; *) err "Несовместимый пакетный менеджер"; exit 1 ;; esac
 
 	msg "Устройство: $(cat /tmp/sysinfo/model 2>/dev/null || echo '?')"
 	msg "OpenWrt $DISTRIB_RELEASE, архитектура $ARCH"
@@ -247,8 +250,8 @@ main() {
 
 	now=$(pkg_version roamd)
 
-	/etc/init.d/roamd enable >/dev/null 2>&1
-	/etc/init.d/roamd restart >/dev/null 2>&1
+	[ -n "$now" ] || { err "Пакет roamd не установлен"; exit 1; }
+	/etc/init.d/roamd enable >/dev/null 2>&1 && /etc/init.d/roamd restart >/dev/null 2>&1 || { err "Пакеты установлены, но запуск roamd не удался"; exit 1; }
 
 	if [ -z "$had" ]; then
 		msg "Установлен roamd $now. Откройте LuCI → Сеть → Роуминг Wi-Fi"
@@ -257,7 +260,7 @@ main() {
 	else
 		msg "Обновлено: $had → $now. Откройте LuCI → Сеть → Роуминг Wi-Fi"
 	fi
-	msg "Обновления: повторный запуск этого скрипта или $([ "$PKG_IS_APK" -eq 1 ] && echo 'apk upgrade roamd' || echo 'opkg upgrade roamd')"
+	msg "Обновления: повторный запуск этого скрипта или $([ "$PKG_IS_APK" -eq 1 ] && echo 'apk update && apk upgrade roamd luci-app-roamd' || echo 'opkg update && opkg upgrade roamd luci-app-roamd')"
 }
 
 main "$@"

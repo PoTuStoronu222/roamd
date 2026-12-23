@@ -170,6 +170,10 @@ static void read_cb(struct uclient *cl)
 		char *grown;
 
 		if (f->out) {
+			if (f->len + (size_t)len > 16 * PKG_INDEX_MAX) {
+				fetch_done(f, false);
+				return;
+			}
 			if (fwrite(buf, 1, len, f->out) != (size_t)len) {
 				fetch_done(f, false);
 				return;
@@ -336,7 +340,7 @@ static struct pkg_cache *cache_take(const char *branch, const char *arch, const 
 	unsigned int i;
 
 	if (c)
-		return c;
+		return c->busy ? NULL : c;
 
 	for (i = 0; i < ARRAY_SIZE(cache); i++) {
 		c = &cache[i];
@@ -396,14 +400,26 @@ static bool opkg_meta(const char *index, const char *name, struct mesh_pkg_meta 
 		line = end ? end + 1 : NULL;
 	}
 
-	return out->file[0] && out->sum[0];
+	return strlen(out->file) > strlen(name) + 4 &&
+	       !strncmp(out->file, name, strlen(name)) &&
+	       (out->file[strlen(name)] == '-' || out->file[strlen(name)] == '_') &&
+	       out->version[0] &&
+	       strspn(out->file, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-~") == strlen(out->file) &&
+	       strspn(out->version, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-~") == strlen(out->version) &&
+	       strlen(out->sum) == 64 &&
+	       strspn(out->sum, "0123456789abcdefABCDEF") == 64 &&
+	       (strstr(out->file, ".apk") == out->file + strlen(out->file) - 4 ||
+	        strstr(out->file, ".ipk") == out->file + strlen(out->file) - 4);
 }
 
+/* A signed, common text manifest covers complete APK/IPK bytes. This
+ * also permits a controller using opkg to verify APKs for newer nodes. */
 struct index_job {
 	struct pkg_cache *slot;
 	char url[MESH_URL_MAX];
 	char name[MESH_NAME_MAX];
-	bool adb;
+	char index[64];
+	char signature[64];
 	mesh_pkg_ready cb;
 	void *priv;
 };
@@ -413,6 +429,10 @@ static void index_done(struct index_job *job, bool ok)
 	mesh_pkg_ready cb = job->cb;
 	void *priv = job->priv;
 
+	if (job->index[0])
+		unlink(job->index);
+	if (job->signature[0])
+		unlink(job->signature);
 	job->slot->valid = ok;
 	job->slot->taken = roam_now;
 	job->slot->busy--;
@@ -422,28 +442,36 @@ static void index_done(struct index_job *job, bool ok)
 		cb(priv, ok);
 }
 
-static void adb_ready(void *priv, bool ok, char *data, size_t len)
+static bool index_temp(char *path, size_t len)
+{
+	int fd;
+
+	snprintf(path, len, "/tmp/roamd-index.XXXXXX");
+	fd = mkstemp(path);
+	if (fd < 0) {
+		path[0] = 0;
+		return false;
+	}
+	close(fd);
+	return true;
+}
+
+static void signature_ready(void *priv, bool ok, char *data, size_t len)
 {
 	struct index_job *job = priv;
-	char path[64];
-	FILE *f;
+	char *manifest = NULL;
+	char *argv[] = { "/usr/bin/usign", "-V", "-m", job->index, "-x", job->signature,
+			 "-p", ROAMD_MANIFEST_KEY, NULL };
 
-	if (!ok || !data || !len) {
-		index_done(job, false);
-		return;
-	}
-
-	snprintf(path, sizeof(path), "/tmp/roamd-index.adb");
-	f = fopen(path, "w");
-	if (f) {
-		ok = fwrite(data, 1, len, f) == len;
-		fclose(f);
-	}
-
+	(void)data;
+	(void)len;
 	if (ok)
-		ok = apk_index_meta(path, job->name, &job->slot->meta);
-
-	unlink(path);
+		ok = mesh_run(argv, -1, NULL, 0, 5000) == 0;
+	if (ok) {
+		manifest = mesh_slurp(job->index, PKG_INDEX_MAX);
+		ok = manifest && opkg_meta(manifest, job->name, &job->slot->meta);
+	}
+	free(manifest);
 	index_done(job, ok);
 }
 
@@ -452,17 +480,13 @@ static void packages_ready(void *priv, bool ok, char *data, size_t len)
 	struct index_job *job = priv;
 	char url[MESH_URL_MAX + 16];
 
-	if (ok && data && len && opkg_meta(data, job->name, &job->slot->meta)) {
-		job->slot->meta.adb = false;
-		index_done(job, true);
-
+	(void)data;
+	if (!ok || !len) {
+		index_done(job, false);
 		return;
 	}
-
-	snprintf(url, sizeof(url), "%s/packages.adb", job->url);
-	job->slot->meta.adb = true;
-
-	if (!mesh_pkg_get(url, NULL, adb_ready, job))
+	snprintf(url, sizeof(url), "%s/Packages.sig", job->url);
+	if (!mesh_pkg_get(url, job->signature, signature_ready, job))
 		index_done(job, false);
 }
 
@@ -475,34 +499,32 @@ bool mesh_pkg_refresh(const char *branch, const char *arch, const char *name,
 	job = calloc(1, sizeof(*job));
 	if (!job)
 		return false;
-
 	job->slot = cache_take(branch, arch, name);
 	if (!job->slot) {
 		free(job);
-
 		return false;
 	}
-
 	job->cb = cb;
 	job->priv = priv;
 	snprintf(job->name, sizeof(job->name), "%s", name);
-
 	if (!mesh_pkg_feed_url(branch, arch, job->url, sizeof(job->url))) {
 		free(job);
-
 		return false;
 	}
-
-	snprintf(url, sizeof(url), "%s/Packages", job->url);
 	job->slot->busy++;
-
-	if (!mesh_pkg_get(url, NULL, packages_ready, job)) {
-		job->slot->busy--;
-		free(job);
-
+	if (!index_temp(job->index, sizeof(job->index)) ||
+	    !index_temp(job->signature, sizeof(job->signature))) {
+		/* Do not invoke the callback when setup fails synchronously. */
+		job->cb = NULL;
+		index_done(job, false);
 		return false;
 	}
-
+	snprintf(url, sizeof(url), "%s/Packages", job->url);
+	if (!mesh_pkg_get(url, job->index, packages_ready, job)) {
+		job->cb = NULL;
+		index_done(job, false);
+		return false;
+	}
 	return true;
 }
 
@@ -534,10 +556,7 @@ static bool pkg_digest_ok(const char *path, const struct mesh_pkg_meta *meta)
 {
 	char hex[65];
 
-	if (meta->adb) {
-		if (!apk_block_digest(path, hex, sizeof(hex)))
-			return false;
-	} else if (!roam_sha256_file(path, hex, sizeof(hex))) {
+	if (!roam_sha256_file(path, hex, sizeof(hex))) {
 		return false;
 	}
 

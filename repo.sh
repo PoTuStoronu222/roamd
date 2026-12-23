@@ -45,14 +45,24 @@ index_dir() {
 
 		case "$file" in
 		*.ipk)
-			control_of "$file" | sed '/^$/d' >> "$index"
+			control=$(control_of "$file") || return 1
+			printf '%s\n' "$control" | grep -q '^Package: ' || return 1
+			printf '%s\n' "$control" | sed '/^$/d' >> "$index"
 			;;
 		*.apk)
-			stem=${base%.apk}
-			printf 'Package: %s\nVersion: %s\nArchitecture: %s\n' \
-				"$(echo "$stem" | sed -n 's/^\(.*\)-\([0-9].*\)$/\1/p')" \
-				"$(echo "$stem" | sed -n 's/^\(.*\)-\([0-9].*\)$/\2/p')" \
-				"$(basename "$dir")" >> "$index"
+			# Native metadata, not assumptions from filenames (LuCI is noarch).
+			[ -x "${2-}" ] || { echo "SDK apk required to index APKs" >&2; return 1; }
+			metadata=$("$2" adbdump "$file") || return 1
+			printf '%s\n' "$metadata" | awk '
+				/^info:/ { info=1; next }
+				info && /^[^ ]/ { exit }
+				info && /^  name: / { name=$2 }
+				info && /^  version: / { version=$2 }
+				info && /^  arch: / { arch=$2 }
+				END {
+					if (!name || !version || !arch) exit 1
+					printf "Package: %s\nVersion: %s\nArchitecture: %s\n", name, version, arch
+				}' >> "$index" || return 1
 			;;
 		esac
 
@@ -62,7 +72,8 @@ index_dir() {
 			"$(sha256sum "$file" | cut -d' ' -f1)" >> "$index"
 	done
 
-	gzip -kf "$index"
+	test "$(grep -c '^Package:' "$index")" -eq 3 || return 1
+	gzip -kf "$index" || return 1
 	echo "  $(basename "$(dirname "$dir")")/$(basename "$dir"): $(grep -c '^Package:' "$index") пакетов"
 }
 
@@ -72,7 +83,9 @@ build_index() {
 	for branch in "$DIST"/*; do
 		[ -d "$branch" ] || continue
 		for arch in "$branch"/*; do
-			[ -d "$arch" ] && index_dir "$arch"
+			[ -d "$arch" ] || continue
+			sdk=$(sdk_dir "$(basename "$branch")" "$(basename "$arch")") || return 1
+			index_dir "$arch" "$sdk/staging_dir/host/bin/apk" || return 1
 		done
 	done
 }
@@ -84,7 +97,7 @@ sdk_dir() {
 	[ -n "$release" ] || return 1
 
 	dir="$ROOT/build/sdk-$release-$(echo "$target" | tr / -)"
-	[ -d "$dir" ] || dir=$(ls -d "$ROOT/build/sdk-$release-"* 2>/dev/null | head -1)
+	[ -d "$dir" ] || return 1
 
 	[ -n "$dir" ] && echo "$dir"
 }
@@ -114,19 +127,18 @@ index_feed() {
 		( cd "$dir" && "$apk" --keys-dir "$ROOT/keys" mkndx --sign-key "$keys/roamd.pem" -o packages.adb ./*.apk ) || return 1
 		"$apk" --keys-dir "$ROOT/keys" verify "$dir/packages.adb" || return 1
 		echo "  $branch/$arch: APK и packages.adb подписаны и проверены"
-		return 0
 	fi
 
 	[ -s "$keys/roamd.sec" ] && [ -s "$ROOT/keys/roamd-usign.pub" ] || {
-		echo "  отсутствует ключ подписи IPK фида" >&2; return 1;
+		echo "  отсутствует ключ подписи общего манифеста" >&2; return 1;
 	}
-	index_dir "$dir" || return 1
+	index_dir "$dir" "${apk-}" || return 1
 	usign="$sdk/staging_dir/host/bin/usign"
 	[ -x "$usign" ] || { echo "в SDK нет usign" >&2; return 1; }
 	"$usign" -S -m "$dir/Packages" -s "$keys/roamd.sec" -x "$dir/Packages.sig" || return 1
 	"$usign" -V -m "$dir/Packages" -p "$ROOT/keys/roamd-usign.pub" -x "$dir/Packages.sig" || return 1
 	gzip -kf "$dir/Packages" || return 1
-	echo "  $branch/$arch: Packages подписан и проверен"
+	echo "  $branch/$arch: общий манифест Packages подписан и проверен"
 }
 
 release_assets() {
@@ -190,7 +202,7 @@ publish_feeds() {
 	if gh release view "$tag" >/dev/null 2>&1; then
 		release_prune "$tag" "$all" $prefixes || return 1
 	else
-		gh release create "$tag" --title "roamd $version" --notes "Пакеты roamd $version для веток 23.05, 24.10 и 25.12."
+		gh release create "$tag" --title "roamd $version" --notes "Подписанные пакеты roamd $version. Поддерживаемые пары указаны в именах файлов."
 	fi
 
 	gh release upload "$tag" "$all"/* --clobber || return 1
@@ -224,7 +236,7 @@ stop_serving() {
 
 case "${1-}" in
 --help|-h) usage; exit 0 ;;
-index) build_index; exit 0 ;;
+index) build_index; exit $? ;;
 index-feed) shift; index_feed "$1" "$2" "${3:-/tmp/keys}"; exit $? ;;
 publish) shift; publish_feeds "$1" "${2:-}"; exit $? ;;
 site) shift; collect_site "$1"; exit $? ;;

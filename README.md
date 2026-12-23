@@ -15,7 +15,7 @@
 
 ## Состояние форка
 
-Кандидат **1.3.1-r1**, OpenWrt **25.12.7**, `mediatek/filogic`, `aarch64_cortex-a53`. У коммита `13ae4c9` проверены сборка, SHA-256 трёх APK, фактическое содержимое, ABI демона и хостовые тесты. Аппаратные тесты нового кандидата и публичный подписанный фид ещё не завершены. Другие архитектуры присутствуют в матрице сборок, но это не означает подтверждённую совместимость.
+Кандидат **1.3.2-r1**. Предыдущий 1.3.1-r1 успешно собран и проверен для OpenWrt 25.12.7 / aarch64_cortex-a53. Новый кандидат проверяется по матрице 23.05 (IPK), 24.10 (IPK), 25.12 (APK). SNAPSHOT и неподтверждённые платформы пока не поддерживаются. Аппаратные тесты и публичный фид ещё не завершены.
 
 [Тестовая ветка](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [Сборки QA](https://github.com/PoTuStoronu222/roamd/actions) · [Релизы](https://github.com/PoTuStoronu222/roamd/releases)
 
@@ -31,6 +31,10 @@ printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
 ```
 
 Сборка для разработчиков: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (официальный SDK, контроль SHA-256). Все установки и обновления должны использовать подписанные пакеты и корректный фид версии/архитектуры; отключение проверки подписи не требуется.
+
+## Откуда берутся пакеты и обновления
+
+Установщик выбирает ветку OpenWrt и архитектуру из системы. Источник: `https://potustoronu222.github.io/roamd/feed-<ветка>-<архитектура>`. Демон получает пакеты для контроллера и узлов оттуда же, проверяя подписанный список и SHA-256 каждого файла. Автообновление включается в настройках Mesh (по умолчанию отключено); интервал по умолчанию — один день.
 
 ## Документация
 
@@ -57,7 +61,7 @@ Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd),
 
 ## Status
 
-Candidate **1.3.1-r1**, OpenWrt **25.12.7**, `mediatek/filogic`, `aarch64_cortex-a53`. At commit `13ae4c9`, build, SHA-256 of three APKs, package contents, daemon ABI and host tests were checked. Hardware validation of this candidate and the published signed feed are pending. Other architectures exist in the build matrix; compatibility is not yet verified.
+Candidate **1.3.2-r1**. The previous 1.3.1-r1 candidate passed build and signature checks for OpenWrt 25.12.7 / aarch64_cortex-a53. The new candidate is being tested across 23.05 (IPK), 24.10 (IPK), and 25.12 (APK). SNAPSHOT and unverified platforms are not supported. Hardware tests and public feed publication remain pending.
 
 [Development branch](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [QA builds](https://github.com/PoTuStoronu222/roamd/actions) · [Releases](https://github.com/PoTuStoronu222/roamd/releases)
 
@@ -73,6 +77,10 @@ printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
 ```
 
 Developer build: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (official SDK, SHA-256 checked). Install and upgrade only signed packages for the matching release and architecture; signature checks must remain enabled.
+
+## Package and update source
+
+The installer selects the OpenWrt branch and package architecture. Feed: `https://potustoronu222.github.io/roamd/feed-<branch>-<architecture>`. The controller retrieves its own and node packages from the same feed, verifying the signed manifest and each complete file SHA-256. Enable automatic updates in Mesh settings (disabled by default; default interval: one day).
 
 ## Documentation
 

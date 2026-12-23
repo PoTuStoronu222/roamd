@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=roamd
-PKG_VERSION:=1.3.1-r1
+PKG_VERSION:=1.3.2-r1
 PKG_RELEASE:=
 
 PKG_LICENSE:=Apache-2.0
@@ -17,7 +17,7 @@ define Package/roamd
   CATEGORY:=Network
   SUBMENU:=wireless
   TITLE:=Wi-Fi band steering and fast roaming daemon
-  DEPENDS:=+libubox +libubus +libuci +libblobmsg-json +libuclient +ca-bundle
+  DEPENDS:=+libubox +libubus +libuci +libblobmsg-json +libuclient +ca-bundle +usign
   CONFLICTS:=usteer dawn
   EXTRA_DEPENDS:=$(if $(CONFIG_USE_APK),!usteer (>=0)$(comma) !dawn (>=0))
   URL:=https://github.com/PoTuStoronu222/roamd
@@ -47,6 +47,9 @@ endef
 define Package/roamd/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/roamd $(1)/usr/sbin/roamd
+	$(INSTALL_DIR) $(1)/usr/share/roamd
+	$(INSTALL_DATA) ./files/signing.pub $(1)/usr/share/roamd/signing.pub
+	$(INSTALL_DATA) ./files/signing.rsa.pub $(1)/usr/share/roamd/signing.rsa.pub
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/roamd.config $(1)/etc/config/roamd
 	$(INSTALL_DIR) $(1)/etc/init.d

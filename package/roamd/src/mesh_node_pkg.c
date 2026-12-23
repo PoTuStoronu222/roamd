@@ -52,11 +52,11 @@ static bool node_apk_key(const char *addr)
 	int written;
 	const char *tmp = "/tmp/roamd-fork-signing.pub";
 
-	if (access(ROAMD_APK_KEY, R_OK))
-		return true; /* apk itself must still verify the package on the node. */
+	if (access(ROAMD_APK_PUBLIC, R_OK))
+		return false;
 
-	if (!roam_sha256_file(ROAMD_APK_KEY, sum, sizeof(sum)) ||
-	    !mesh_scp(ROAMD_APK_KEY, addr, tmp))
+	if (!roam_sha256_file(ROAMD_APK_PUBLIC, sum, sizeof(sum)) ||
+	    !mesh_scp(ROAMD_APK_PUBLIC, addr, tmp))
 		return false;
 
 	written = snprintf(cmd, sizeof(cmd),
@@ -88,7 +88,7 @@ static int pkg_push(const char *addr, const char *path, bool apk, bool force)
 
 	if (apk)
 		snprintf(install, sizeof(install),
-			 "apk add --repositories-file /dev/null '%s'", remote);
+			 "apk add '%s'", remote);
 	else
 		snprintf(install, sizeof(install), "opkg install%s '%s'",
 			 force ? " --force-reinstall" : "", remote);
@@ -155,10 +155,7 @@ int mesh_node_install(const char *addr, const char *branch, const char *arch, bo
 			if (!pkg_push(addr, path, apk, force))
 				continue;
 
-			if (main_pkg)
-				return MESH_NODE_INSTALL_FAILED;
-
-			continue;
+			return MESH_NODE_INSTALL_FAILED;
 		}
 
 		if (mesh_pkg_path(branch, arch, mesh_pkg_names[i], path, sizeof(path))) {
@@ -167,25 +164,10 @@ int mesh_node_install(const char *addr, const char *branch, const char *arch, bo
 			if (!pkg_push(addr, path, apk, force))
 				continue;
 
-			if (main_pkg)
-				return MESH_NODE_INSTALL_FAILED;
-
-			continue;
+			return MESH_NODE_INSTALL_FAILED;
 		}
 
-		if (!main_pkg)
-			continue;
-
-		{
-			char cmd[512];
-
-			snprintf(cmd, sizeof(cmd), "%s; pkg_run %s update >/dev/null 2>&1 && "
-				 "pkg_run %s install roamd >/dev/null 2>&1", pkg_lock,
-				 apk ? "apk" : "opkg", apk ? "apk add" : "opkg");
-
-			if (mesh_ssh(addr, cmd, NULL, 0, NODE_SSH_LONG))
-				return MESH_NODE_NO_PACKAGE;
-		}
+		return MESH_NODE_NO_PACKAGE;
 	}
 
 	for (try = 0; try < 5; try++) {

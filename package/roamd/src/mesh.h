@@ -23,6 +23,8 @@
 #define MESH_BH_LIMITS_LEN	768
 #define MESH_IFACE_MAX		16
 #define MESH_PKG_URL_DEFAULT	"https://potustoronu222.github.io/roamd/feed-%b-%a"
+#define ROAMD_MANIFEST_KEY "/usr/share/roamd/signing.pub"
+#define ROAMD_APK_PUBLIC "/usr/share/roamd/signing.rsa.pub"
 #define ROAMD_APK_KEY		"/etc/apk/keys/roamd-potustoronu.rsa.pub"
 
 enum mesh_role {

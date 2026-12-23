@@ -955,7 +955,7 @@ void mesh_config_apply(struct uci_context *ctx, struct uci_section *s)
 			field_apply(&fields[i], v);
 	}
 
-	if (!mesh.pkg_url[0])
+	if (!mesh.pkg_url[0] || !strcmp(mesh.pkg_url, "https://ground-zerro.github.io/roamd/feed-%b-%a"))
 		snprintf(mesh.pkg_url, sizeof(mesh.pkg_url), "%s", MESH_PKG_URL_DEFAULT);
 }
 

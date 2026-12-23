@@ -7,7 +7,6 @@ JOBS="${JOBS:-$(nproc)}"
 ROOT=$(cd "$(dirname "$0")" && pwd)
 BUILD="$ROOT/build"
 DIST="$ROOT/dist"
-CACHE="$BUILD/feeds-cache-$RELEASE"
 
 PACKAGES="roamd luci-app-roamd luci-i18n-roamd-ru"
 
@@ -19,6 +18,7 @@ case "$RELEASE" in
 		;;
 esac
 
+CACHE="$BUILD/feeds-cache-$RELEASE"
 BRANCH="${RELEASE%.*}"
 TARGET_MAP="$ROOT/targets/$BRANCH.txt"
 
@@ -120,8 +120,8 @@ prepare_feeds() {
 	fi
 
 	if [ ! -d "$dir/package/feeds/luci/luci-base" ] || [ ! -d "$dir/package/feeds/base/uclient" ]; then
-		( cd "$dir" && ./scripts/feeds update base luci >/dev/null 2>&1 )
-		( cd "$dir" && ./scripts/feeds install -a -p luci >/dev/null 2>&1 )
+		( cd "$dir" && ./scripts/feeds update base luci >/dev/null 2>&1 ) || return 1
+		( cd "$dir" && ./scripts/feeds install -a -p luci >/dev/null 2>&1 ) || return 1
 		( cd "$dir" && ./scripts/feeds install -p base libubox libubus libuci ucode uclient ustream-ssl >/dev/null 2>&1 )
 	fi
 
@@ -193,7 +193,7 @@ build_arch() {
 		done
 	done
 
-	if [ "$found" -lt 3 ]; then
+	if [ "$found" -ne 3 ]; then
 		echo "  собрано пакетов: $found из 3" >&2
 		return 1
 	fi
