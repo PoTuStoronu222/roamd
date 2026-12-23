@@ -355,6 +355,7 @@ static bool req_start(struct rpc_req *r)
 	bool ok = false;
 
 	conn_drop(r);
+	r->ok = false;
 
 	if (!session_get(r->id))
 		r->login = true;
@@ -397,6 +398,10 @@ static bool req_start(struct rpc_req *r)
 
 out:
 	free(body);
+	if (!ok) {
+		uloop_timeout_cancel(&r->finish);
+		conn_drop(r);
+	}
 
 	return ok;
 }
@@ -414,6 +419,10 @@ bool mesh_rpc_call(const char *id, const char *addr, const char *object,
 	snprintf(r->object, sizeof(r->object), "%s", object);
 	snprintf(r->method, sizeof(r->method), "%s", method);
 	r->args = args ? strdup(args) : NULL;
+	if (args && !r->args) {
+		free(r);
+		return false;
+	}
 	r->cb = cb;
 	r->priv = priv;
 

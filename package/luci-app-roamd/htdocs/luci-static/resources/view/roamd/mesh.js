@@ -571,9 +571,9 @@ function renderNodes(state) {
 	var intro = E('div', {}, [
 		E('p', {}, _('This device works as the Mesh Wi-Fi system controller.')),
 		E('p', {}, _('Add other OpenWrt devices to build one wireless system with central management and monitoring.')),
-		E('div', { 'style': 'border:1px solid #ccc;padding:8px;margin:8px 0;background:#f9f9f9' }, [
+		E('div', { 'style': 'border:1px solid currentColor;border-radius:4px;padding:8px;margin:8px 0;background:transparent;color:inherit' }, [
 			E('p', { 'style': 'margin:0 0 4px 0' }, _('To add a node: reset the new device to factory settings and make sure it has no administrator password.')),
-			E('p', { 'style': 'margin:4px 0' }, E('strong', { 'style': 'color:#c33' },
+			E('p', { 'style': 'margin:4px 0' }, E('strong', {},
 				_('Connect a LAN port of the controller to a LAN port of the new device — not to its WAN port.'))),
 			E('p', { 'style': 'margin:4px 0 0 0' }, _('Then press "Add a new node" and capture the device that appears.'))
 		]),
