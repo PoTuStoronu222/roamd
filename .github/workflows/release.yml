@@ -10,9 +10,14 @@ on:
         description: 'Ветки OpenWrt через пробел (по умолчанию все)'
         required: false
         default: ''
+      qa_run_id:
+        description: 'ID успешного полного QA (публикация без повторной сборки)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: roamd-publication
@@ -20,6 +25,7 @@ concurrency:
 
 jobs:
   matrix:
+    if: github.event_name != 'workflow_dispatch' || inputs.qa_run_id == ''
     name: Build matrix
     runs-on: ubuntu-24.04
     outputs:
@@ -146,3 +152,71 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: ./repo.sh publish feeds ${{ needs.matrix.outputs.version }}
+
+  publish-verified:
+    name: Publish verified QA packages
+    if: github.event_name == 'workflow_dispatch' && inputs.qa_run_id != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Require successful QA and identical package source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_RUN: ${{ inputs.qa_run_id }}
+          WANTED_BRANCHES: ${{ inputs.branches }}
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = refs/heads/main ]
+          [ -z "$WANTED_BRANCHES" ]
+          case "$QA_RUN" in ''|*[!0-9]*) exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" > /tmp/qa-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/jobs?per_page=100" > /tmp/qa-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/artifacts?per_page=100" > /tmp/qa-artifacts.json
+          python3 qa/matrix.py all > /tmp/qa-matrix.json
+          python3 qa/verify-publish.py metadata /tmp/qa-run.json /tmp/qa-jobs.json /tmp/qa-artifacts.json /tmp/qa-matrix.json "$GITHUB_REPOSITORY" "$QA_RUN" > /tmp/qa-source
+          sha=$(cat /tmp/qa-source)
+          git fetch origin "$sha"
+          git diff --exit-code "$sha" HEAD -- package build.sh repo.sh targets keys qa/matrix.py qa/test-feed-preflight.sh .github/workflows/qa.yml .github/workflows/qa-build.yml
+
+      - name: Download exact successful QA artifacts
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.qa_run_id }}
+          pattern: roamd-qa-*
+          path: qa-artifacts
+
+      - name: Prepare official signature-verification tools
+        run: |
+          set -eu
+          mkdir -p /tmp/roamd-sdk
+          cd /tmp/roamd-sdk
+          SDK=openwrt-sdk-25.12.7-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          curl --retry 4 --fail --location --silent --show-error -o "$SDK" "https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic/$SDK"
+          printf '%s  %s\n' de190954b4beff475f1b1a4dcd076ad55612a66ab3db4e01abada876ef8348bb "$SDK" | sha256sum -c -
+          tar --zstd -tf "$SDK" | grep -E '/staging_dir/host/(bin/(apk|usign|\.apk\.bin|\.usign\.bin)$|lib/[^/]+$)' > files.txt
+          tar --zstd -xf "$SDK" --files-from=files.txt
+          BIN=$(find /tmp/roamd-sdk -path '*/staging_dir/host/bin/apk' -type f | head -1)
+          test -x "$BIN"
+          dirname "$BIN" > /tmp/roamd-sdk-bin
+
+      - name: Verify every signed feed again before publication
+        run: |
+          set -eu
+          version=$(sed -n 's/^PKG_VERSION:=//p' package/roamd/Makefile)
+          test "$version" = "$(sed -n 's/^PKG_VERSION:=//p' package/luci-app-roamd/Makefile)"
+          python3 qa/verify-publish.py feeds /tmp/qa-matrix.json qa-artifacts feeds "$version" "$(cat /tmp/roamd-sdk-bin)"
+          echo "$version" > /tmp/roamd-version
+
+      - name: Publish existing signed packages without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          version=$(cat /tmp/roamd-version)
+          ./repo.sh publish feeds "$version"
+          gh release edit "v$version" --notes-file CHANGELOG.md

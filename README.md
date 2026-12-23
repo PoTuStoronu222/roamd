@@ -21,7 +21,15 @@
 
 ## Быстрый старт
 
-**Пока не устанавливайте QA-кандидат на рабочий роутер.** Установщик форка заблокирован до проверки собственного подписанного фида. Старый установщик Ground-Zerro устанавливает оригинальный проект, а не этот форк.
+**Пока не устанавливайте QA-кандидат на рабочий роутер.** Установщик форка заблокирован до проверки собственного подписанного фида.
+
+После публикации одна и та же команда подходит для новой установки и обновления ранее установленного roamd (не удаляйте старый пакет и не сбрасывайте Mesh):
+
+```sh
+wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
+```
+
+Команда сохраняет штатный конфигурационный файл `/etc/config/roamd` при обновлении. Перед обновлением рабочего роутера сохраните резервную копию настроек; служба роуминга перезапускается, возможен краткий перерыв Wi-Fi.
 
 Для проверки платформы без изменения настроек:
 
@@ -37,6 +45,8 @@ printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
 Установщик выбирает ветку OpenWrt и архитектуру из системы. Источник: `https://potustoronu222.github.io/roamd/feed-<ветка>-<архитектура>`. Демон получает пакеты для контроллера и узлов оттуда же, проверяя подписанный список и SHA-256 каждого файла. Автообновление включается в настройках Mesh (по умолчанию отключено); интервал по умолчанию — один день.
 
 ## Документация
+
+[Изменения 1.3.2-r1](CHANGELOG.md) · [Релизы](https://github.com/PoTuStoronu222/roamd/releases)
 
 [Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md) · [QA](qa/README.md).
 
@@ -67,7 +77,15 @@ Candidate **1.3.2-r1**. The previous 1.3.1-r1 candidate passed build and signatu
 
 ## Quick start
 
-**Do not install the QA candidate on a production router.** The fork installer is gated until its signed feed has been verified. The original Ground-Zerro installer installs upstream, not this fork.
+**Do not install the QA candidate on a production router.** The fork installer is gated until its signed feed has been verified.
+
+Once published, use the same command for a new installation or an upgrade (do not uninstall the existing roamd package or reset Mesh):
+
+```sh
+wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
+```
+
+The standard package upgrade preserves `/etc/config/roamd`. Back up settings before upgrading a production router; the roaming service restarts and Wi-Fi may briefly be interrupted.
 
 Read-only platform check:
 
@@ -83,6 +101,8 @@ Developer build: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (official SDK, 
 The installer selects the OpenWrt branch and package architecture. Feed: `https://potustoronu222.github.io/roamd/feed-<branch>-<architecture>`. The controller retrieves its own and node packages from the same feed, verifying the signed manifest and each complete file SHA-256. Enable automatic updates in Mesh settings (disabled by default; default interval: one day).
 
 ## Documentation
+
+[1.3.2-r1 changelog](CHANGELOG.md) · [Releases](https://github.com/PoTuStoronu222/roamd/releases)
 
 [User guide (RU)](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md) · [QA](qa/README.md).
 
