@@ -71,17 +71,18 @@ bool mesh_pkg_feed_url(const char *branch, const char *arch, char *out, size_t l
 	const char *p;
 	size_t used = 0;
 
-	if (!pkg_url(tmpl, sizeof(tmpl)))
+	if (!len || !pkg_url(tmpl, sizeof(tmpl)))
 		return false;
 
 	if (!strstr(tmpl, "%b") && !strstr(tmpl, "%a")) {
-		snprintf(out, len, "%s/%s/%s", tmpl, branch, arch);
+		int written = snprintf(out, len, "%s/%s/%s", tmpl, branch, arch);
 
-		return true;
+		return written >= 0 && (size_t)written < len;
 	}
 
-	for (p = tmpl; *p && used + 1 < len; p++) {
+	for (p = tmpl; *p; p++) {
 		const char *sub = NULL;
+		size_t n;
 
 		if (p[0] == '%' && p[1] == 'b')
 			sub = branch;
@@ -89,15 +90,21 @@ bool mesh_pkg_feed_url(const char *branch, const char *arch, char *out, size_t l
 			sub = arch;
 
 		if (!sub) {
+			if (used + 1 >= len)
+				return false;
 			out[used++] = *p;
 			continue;
 		}
 
-		used += snprintf(out + used, len - used, "%s", sub);
+		n = strlen(sub);
+		if (n >= len - used)
+			return false;
+		memcpy(out + used, sub, n);
+		used += n;
 		p++;
 	}
 
-	out[used < len ? used : len - 1] = 0;
+	out[used] = 0;
 
 	return true;
 }

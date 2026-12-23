@@ -70,24 +70,31 @@ fetch_sdk() {
 		return 1
 	fi
 
+	want=$(wget -qO- "$base/sha256sums" | awk -v file="$name" '$2 == file || $2 == "*" file { print $1 }')
+	if ! printf '%s\n' "$want" | grep -Eq '^[0-9a-f]{64}$'; then
+		echo "  SHA-256 SDK отсутствует или неоднозначна" >&2
+		return 1
+	fi
+
 	echo "  скачивание $name"
-	( cd "$BUILD" && wget -c -q --tries=0 --timeout=30 --waitretry=15 "$base/$name" ) || {
+	( cd "$BUILD" && wget -c -q --tries=3 --timeout=45 --waitretry=5 "$base/$name" ) || {
 		echo "  скачивание прервано, файл сохранён для докачки: $BUILD/$name" >&2
 		return 1
 	}
 
-	want=$(wget --spider -S "$base/$name" 2>&1 | sed -n 's/.*[Cc]ontent-[Ll]ength: *\([0-9]*\).*/\1/p' | tail -1)
-	have=$(wc -c < "$BUILD/$name" 2>/dev/null)
-	if [ -n "$want" ] && [ "$want" != "$have" ]; then
-		echo "  SDK скачан не полностью ($have из $want), повторите запуск" >&2
+	if ! (cd "$BUILD" && printf '%s  %s\n' "$want" "$name" | sha256sum -c -); then
+		echo "  SHA-256 SDK не совпадает; повторная загрузка нужна" >&2
+		mv "$BUILD/$name" "$BUILD/$name.bad"
 		return 1
 	fi
 
-	mkdir -p "$dir"
+	tmp="$dir.extracting"
+	mkdir "$tmp" || return 1
 	case "$name" in
-	*.zst) tar --zstd -xf "$BUILD/$name" -C "$dir" --strip-components=1 ;;
-	*.xz)  tar -xJf "$BUILD/$name" -C "$dir" --strip-components=1 ;;
-	esac
+	*.zst) tar --zstd -xf "$BUILD/$name" -C "$tmp" --strip-components=1 ;;
+	*.xz) tar -xJf "$BUILD/$name" -C "$tmp" --strip-components=1 ;;
+	esac || { rm -rf "$tmp"; return 1; }
+	mv "$tmp" "$dir" || return 1
 	rm -f "$BUILD/$name"
 }
 
@@ -161,7 +168,8 @@ build_arch() {
 		return 1
 	fi
 	if [ "$real" != "$arch" ]; then
-		echo "  внимание: SDK даёт $real, в таблице указано $arch" >&2
+		echo "  SDK даёт $real, в таблице указано $arch; сборка остановлена" >&2
+		return 1
 	fi
 
 	find "$dir/bin/packages" \( -name 'roamd[-_]*' -o -name 'luci-app-roamd[-_]*' \

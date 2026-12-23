@@ -1,10 +1,12 @@
 #!/bin/sh
 # shellcheck shell=dash
 
-REPO="Ground-Zerro/roamd"
+REPO="PoTuStoronu222/roamd"
 RAW="https://raw.githubusercontent.com/$REPO/main"
-FEED_BASE="https://ground-zerro.github.io/roamd"
+FEED_BASE="https://potustoronu222.github.io/roamd"
 FEED_NAME="roamd"
+# Set to 1 only after the independently signed fork feeds are verified.
+FORK_RELEASE_READY=0
 PACKAGES="roamd luci-app-roamd"
 PACKAGES_RU="luci-i18n-roamd-ru"
 
@@ -199,6 +201,11 @@ main() {
 		msg "Репозиторий: $(feed_url)"
 		msg "Пакетный менеджер: $([ "$PKG_IS_APK" -eq 1 ] && echo apk || echo opkg)"
 		exit 0
+	fi
+
+	if [ "$FORK_RELEASE_READY" -ne 1 ]; then
+		err "Форк пока не опубликован: установку и обновление не выполняем"
+		exit 1
 	fi
 
 	if [ "$PKG_IS_APK" -eq 1 ]; then

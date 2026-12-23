@@ -1,3 +1,5 @@
+> **Разработка отдельного форка / Independent development fork.** Основа: [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), Apache-2.0. Эта ветка предназначена для сборки и тестов; собственный подписанный фид ещё не опубликован. Не устанавливайте её на рабочие роутеры. Upstream installation commands below describe the original project, not this fork.
+
 <a id="ru"></a>
 
 # roamd — бесшовный роуминг Wi-Fi для OpenWrt

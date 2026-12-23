@@ -1,4 +1,4 @@
-aarch64_cortex-a53 bcm27xx/bcm2710
+aarch64_cortex-a53 mediatek/filogic
 aarch64_cortex-a72 bcm27xx/bcm2711
 aarch64_cortex-a76 bcm27xx/bcm2712
 aarch64_generic armsr/armv8

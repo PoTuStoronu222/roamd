@@ -1,0 +1,15 @@
+# Standalone roamd QA
+
+This fork preserves upstream Ground-Zerro history and Apache-2.0 licensing. The `dev/standalone-roamd` branch is not an installable release.
+
+## First fixes
+
+- GH upstream #19: an IP-literal HTTPS endpoint must be registered with an IP SAN, not a DNS SAN. Existing installations are not forcibly re-enrolled. The confirmed working configuration on WBR3000UAX and RE3000 remains untouched.
+- GH upstream #16: architecture storage was 24 bytes including the terminating NUL. The exact valid identifier `arm_cortex-a7_neon-vfpv4` contains 24 characters. Increase the buffer and reject truncation or invalid characters. Reject truncated feed URLs rather than attempting an unrelated path.
+- OpenWrt 25.12.7 SDK for mediatek/filogic is the initial build target. Verify downloaded SDK SHA-256 against the official published manifest before unpacking and reject an architecture mismatch.
+
+## Tests
+
+`python3 qa/test-regressions.py` compiles the actual extracted parsing/URL functions and tests all architecture identifiers from the upstream target tables. It also reproduces IP/DNS SAN validation using an ephemeral OpenSSL certificate. This is a host regression harness, not a replacement for full OpenWrt integration or hardware testing.
+
+`RELEASE=25.12.7 JOBS=3 ./build.sh aarch64_cortex-a53` builds the three packages using the official SDK. Do not install on production devices until package, migration, and rollback tests pass. No fork installation/automatic publication until own signing keys and independently verified feeds are prepared.

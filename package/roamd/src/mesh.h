@@ -18,11 +18,11 @@
 #define MESH_PROBE_ID		0x524d
 #define MESH_URL_MAX		192
 #define MESH_WORD_MAX		12
-#define MESH_ARCH_MAX		24
+#define MESH_ARCH_MAX		64
 #define MESH_BH_ALLOW_LEN	(MESH_ALLOW_MAX * (MESH_ID_MAX + 1))
 #define MESH_BH_LIMITS_LEN	768
 #define MESH_IFACE_MAX		16
-#define MESH_PKG_URL_DEFAULT	"https://ground-zerro.github.io/roamd/feed-%b-%a"
+#define MESH_PKG_URL_DEFAULT	"https://potustoronu222.github.io/roamd/feed-%b-%a"
 
 enum mesh_role {
 	MESH_CONTROLLER,

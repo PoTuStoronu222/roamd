@@ -127,13 +127,14 @@ bool mesh_sys_installed(const char *name, char *out, size_t len)
 bool mesh_os_branch(const char *release, char *out, size_t len)
 {
 	unsigned int major, minor;
+	int written;
 
-	if (sscanf(release, "%u.%u", &major, &minor) != 2)
+	if (!len || sscanf(release, "%u.%u", &major, &minor) != 2)
 		return false;
 
-	snprintf(out, len, "%u.%02u", major, minor);
+	written = snprintf(out, len, "%u.%02u", major, minor);
 
-	return true;
+	return written >= 0 && (size_t)written < len;
 }
 
 bool mesh_release_parse(char *data, char *branch, size_t bl, char *arch, size_t al)
@@ -142,17 +143,23 @@ bool mesh_release_parse(char *data, char *branch, size_t bl, char *arch, size_t 
 	bool have_branch = false, have_arch = false;
 
 	for (line = strtok_r(data, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-		char value[MESH_ARCH_MAX * 2];
+		char *value;
+		size_t len;
 
 		if (!strncmp(line, "DISTRIB_RELEASE=", 16)) {
-			snprintf(value, sizeof(value), "%s", line + 16);
+			value = line + 16;
 			mesh_unquote(value);
 			have_branch = mesh_os_branch(value, branch, bl);
 		} else if (!strncmp(line, "DISTRIB_ARCH=", 13)) {
-			snprintf(value, sizeof(value), "%s", line + 13);
+			value = line + 13;
 			mesh_unquote(value);
-			snprintf(arch, al, "%s", value);
-			have_arch = arch[0] != 0;
+			len = strlen(value);
+			have_arch = len > 0 && len < al &&
+				    strspn(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == len;
+			if (have_arch)
+				memcpy(arch, value, len + 1);
+			else if (al)
+				arch[0] = 0;
 		}
 	}
 
