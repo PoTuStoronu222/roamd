@@ -27,9 +27,9 @@ def test_rpc():
 #define R_OK 4
 static int stage, drops, cancels;
 struct uclient { void *priv; };
-struct ssl_ops { void (*context_add_ca_crt_file)(void *, const char *); };
+struct ssl_ops { int (*context_add_ca_crt_file)(void *, const char *); };
 struct rpc_req { int finish; bool ok,login; struct uclient *cl; void *ssl; const struct ssl_ops *ops; char id[16],addr[64]; };
-static void cert_add(void *ssl, const char *cert) {(void)ssl;(void)cert;}
+static int cert_add(void *ssl, const char *cert) {(void)ssl;(void)cert;return stage==8?-1:0;}
 static const struct ssl_ops ops = {cert_add};
 static struct uclient client;
 static int rpc_cb;
@@ -52,7 +52,7 @@ static int uclient_request(struct uclient *c){(void)c;return stage==7?-1:0;}
 '''
     cases = r'''
 int main(void) {
-    for (stage=1; stage<=7; stage++) {
+    for (stage=1; stage<=8; stage++) {
         struct rpc_req r={.ok=true,.id="node",.addr="192.0.2.1"};
         cancels=drops=0;
         assert(!req_start(&r));
@@ -63,7 +63,7 @@ int main(void) {
     struct rpc_req r={.ok=true,.id="node",.addr="192.0.2.1"};
     assert(req_start(&r)); assert(r.cl && r.ssl && !r.ok && !cancels && !drops);
     conn_drop(&r);
-    puts("PASS: seven failed RPC stages release resources; success remains live");
+    puts("PASS: eight failed RPC stages release resources; success remains live");
 }
 '''
     with tempfile.TemporaryDirectory() as d:

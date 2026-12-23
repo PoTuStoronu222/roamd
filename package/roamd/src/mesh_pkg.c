@@ -36,6 +36,7 @@ struct pkg_fetch {
 	FILE *out;
 	unsigned int redirects;
 	bool ok;
+	bool failed;
 	mesh_pkg_cb cb;
 	void *priv;
 };
@@ -111,6 +112,7 @@ bool mesh_pkg_feed_url(const char *branch, const char *arch, char *out, size_t l
 
 static void fetch_free(struct pkg_fetch *f)
 {
+	uloop_timeout_cancel(&f->finish);
 	if (f->cl)
 		uclient_free(f->cl);
 
@@ -152,7 +154,9 @@ static void finish_cb(struct uloop_timeout *t)
 
 static void fetch_done(struct pkg_fetch *f, bool ok)
 {
-	f->ok = ok;
+	if (!ok)
+		f->failed = true;
+	f->ok = ok && !f->failed;
 	uloop_timeout_set(&f->finish, 0);
 }
 
@@ -162,21 +166,30 @@ static void read_cb(struct uclient *cl)
 	char buf[4096];
 	int len;
 
-	while ((len = uclient_read(cl, buf, sizeof(buf))) > 0) {
+	while (!f->failed && (len = uclient_read(cl, buf, sizeof(buf))) > 0) {
+		char *grown;
+
 		if (f->out) {
-			if (fwrite(buf, 1, len, f->out) != (size_t)len)
+			if (fwrite(buf, 1, len, f->out) != (size_t)len) {
+				fetch_done(f, false);
 				return;
+			}
 
 			f->len += len;
 			continue;
 		}
 
-		if (f->len + len + 1 > PKG_INDEX_MAX)
+		if (f->len + len + 1 > PKG_INDEX_MAX) {
+			fetch_done(f, false);
 			return;
+		}
 
-		f->buf = realloc(f->buf, f->len + len + 1);
-		if (!f->buf)
+		grown = realloc(f->buf, f->len + len + 1);
+		if (!grown) {
+			fetch_done(f, false);
 			return;
+		}
+		f->buf = grown;
 
 		memcpy(f->buf + f->len, buf, len);
 		f->len += len;
@@ -184,15 +197,39 @@ static void read_cb(struct uclient *cl)
 	}
 }
 
+static bool pkg_redirect_ok(const char *location)
+{
+	/* Relative redirects keep the verified HTTPS origin in libuclient. */
+	return location && location[0] &&
+	       (!strncmp(location, "https://", 8) || !strchr(location, ':'));
+}
+
 static void header_done_cb(struct uclient *cl)
 {
 	struct pkg_fetch *f = cl->priv;
+	static const struct blobmsg_policy policy = {
+		.name = "location",
+		.type = BLOBMSG_TYPE_STRING,
+	};
+	struct blob_attr *location = NULL;
 
-	if (f->redirects >= PKG_REDIRECT_MAX)
+	if (cl->status_code != 301 && cl->status_code != 302 && cl->status_code != 303 &&
+	    cl->status_code != 307 && cl->status_code != 308)
 		return;
 
-	if (uclient_http_redirect(cl))
-		f->redirects++;
+	if (f->redirects >= PKG_REDIRECT_MAX || !cl->meta)
+		goto fail;
+
+	blobmsg_parse(&policy, 1, &location, blob_data(cl->meta), blob_len(cl->meta));
+	if (!location || !pkg_redirect_ok(blobmsg_get_string(location)))
+		goto fail;
+
+	f->redirects++;
+	if (uclient_http_redirect(cl) > 0)
+		return;
+
+fail:
+	fetch_done(f, false);
 }
 
 static void eof_cb(struct uclient *cl)
@@ -220,16 +257,18 @@ static bool fetch_add_ca(struct pkg_fetch *f, const char *path)
 	if (access(path, R_OK))
 		return false;
 
-	f->ops->context_add_ca_crt_file(f->ssl, path);
-
-	return true;
+	return f->ops->context_add_ca_crt_file(f->ssl, path) == 0;
 }
 
 bool mesh_pkg_get(const char *url, const char *path, mesh_pkg_cb cb, void *priv)
 {
-	struct pkg_fetch *f = calloc(1, sizeof(*f));
+	struct pkg_fetch *f;
 	bool verify;
 
+	if (!url || strncmp(url, "https://", 8))
+		return false;
+
+	f = calloc(1, sizeof(*f));
 	if (!f)
 		return false;
 
@@ -251,13 +290,17 @@ bool mesh_pkg_get(const char *url, const char *path, mesh_pkg_cb cb, void *priv)
 
 	if (fetch_add_ca(f, PKG_CERT))
 		verify = true;
+	if (!verify) {
+		roam_log(ROAM_L_ERR, "mesh: no trusted CA for package repository");
+		goto fail;
+	}
 
 	f->cl = uclient_new(url, NULL, &fetch_cb);
 	if (!f->cl)
 		goto fail;
 
 	f->cl->priv = f;
-	uclient_http_set_ssl_ctx(f->cl, f->ops, f->ssl, verify);
+	uclient_http_set_ssl_ctx(f->cl, f->ops, f->ssl, true);
 	uclient_set_timeout(f->cl, PKG_TIMEOUT);
 
 	if (uclient_connect(f->cl) || uclient_http_set_request_type(f->cl, "GET") ||

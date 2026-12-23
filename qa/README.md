@@ -11,10 +11,14 @@ This fork preserves upstream Ground-Zerro history and Apache-2.0 licensing. The 
 - Failed RPC setup: release any allocated HTTPS context and client, cancel any pending completion and reject allocation failure instead of silently sending an empty payload. Test injected failing stages on the host.
 - Mesh instructions: remove the fixed white background and red foreground responsible for unreadable dark-theme enrollment text. Use inherited theme colors. Static UI verification only, until a browser test on supported LuCI themes.
 
+- Package downloads now require a successfully loaded CA/pinned certificate, never follow HTTP downgrades, and reject incomplete/oversized responses. The service explicitly depends on the system CA bundle. Existing APK node delivery still uses the upstream trusted-index/hash transfer mechanism; package signing and verified index migration remain a release gate.
+
 ## Tests
 
 `python3 qa/test-regressions.py` compiles the actual extracted parsing/URL functions and tests all architecture identifiers from the upstream target tables. It also reproduces IP/DNS SAN validation using an ephemeral OpenSSL certificate. This is a host regression harness, not a replacement for full OpenWrt integration or hardware testing.
 
 `python3 qa/test-rpc-ui.py` fault-injects the real RPC startup function and verifies the enrollment box uses theme-inherited colors.
+
+`python3 qa/test-package-trust.py` covers missing and invalid trust anchors, safe HTTPS redirects, and sticky fetch errors.
 
 `RELEASE=25.12.7 JOBS=3 ./build.sh aarch64_cortex-a53` builds the three packages using the official SDK. Do not install on production devices until package, migration, and rollback tests pass. No fork installation/automatic publication until own signing keys and independently verified feeds are prepared.

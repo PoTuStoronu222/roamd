@@ -377,7 +377,8 @@ static bool req_start(struct rpc_req *r)
 	if (!r->ssl)
 		goto out;
 
-	r->ops->context_add_ca_crt_file(r->ssl, cert);
+	if (r->ops->context_add_ca_crt_file(r->ssl, cert))
+		goto out;
 
 	r->cl = uclient_new(url, NULL, &rpc_cb);
 	if (!r->cl)

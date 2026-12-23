@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: python3 qa/test-regressions.py
       - run: python3 qa/test-rpc-ui.py
+      - run: python3 qa/test-package-trust.py
       - run: for f in build.sh repo.sh install.sh; do sh -n "$f" || exit 1; done
       - run: |
           for f in package/luci-app-roamd/htdocs/luci-static/resources/view/roamd/*.js; do node --check "$f" || exit 1; done
