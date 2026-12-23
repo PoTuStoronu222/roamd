@@ -15,15 +15,13 @@
 
 ## Состояние форка
 
-Кандидат **1.3.2-r1**. Предыдущий 1.3.1-r1 успешно собран и проверен для OpenWrt 25.12.7 / aarch64_cortex-a53. Новый кандидат проверяется по матрице 23.05 (IPK), 24.10 (IPK), 25.12 (APK). SNAPSHOT и неподтверждённые платформы пока не поддерживаются. Аппаратные тесты и публичный фид ещё не завершены.
+**1.3.2-r1**: 98 подписанных наборов пакетов для OpenWrt 23.05 (31 архитектура, IPK), 24.10 (34, IPK) и 25.12 (33, APK). Сборка и проверки пакетов выполнены на SDK 23.05.6, 24.10.8 и 25.12.7. SNAPSHOT не поддерживается. Проверки на реальных роутерах после выпуска ещё не завершены.
 
 [Тестовая ветка](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [Сборки QA](https://github.com/PoTuStoronu222/roamd/actions) · [Релизы](https://github.com/PoTuStoronu222/roamd/releases)
 
 ## Быстрый старт
 
-**Пока не устанавливайте QA-кандидат на рабочий роутер.** Установщик форка заблокирован до проверки собственного подписанного фида.
-
-После публикации одна и та же команда подходит для новой установки и обновления ранее установленного roamd (не удаляйте старый пакет и не сбрасывайте Mesh):
+Одна и та же команда подходит для новой установки и обновления ранее установленного roamd (не удаляйте старый пакет и не сбрасывайте Mesh):
 
 ```sh
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
@@ -71,15 +69,13 @@ Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd),
 
 ## Status
 
-Candidate **1.3.2-r1**. The previous 1.3.1-r1 candidate passed build and signature checks for OpenWrt 25.12.7 / aarch64_cortex-a53. The new candidate is being tested across 23.05 (IPK), 24.10 (IPK), and 25.12 (APK). SNAPSHOT and unverified platforms are not supported. Hardware tests and public feed publication remain pending.
+**1.3.2-r1**: 98 signed package sets for OpenWrt 23.05 (31 architectures, IPK), 24.10 (34, IPK), and 25.12 (33, APK). Builds and package verification used SDKs 23.05.6, 24.10.8 and 25.12.7. SNAPSHOT is not supported. Post-release hardware testing has not yet been completed.
 
 [Development branch](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [QA builds](https://github.com/PoTuStoronu222/roamd/actions) · [Releases](https://github.com/PoTuStoronu222/roamd/releases)
 
 ## Quick start
 
-**Do not install the QA candidate on a production router.** The fork installer is gated until its signed feed has been verified.
-
-Once published, use the same command for a new installation or an upgrade (do not uninstall the existing roamd package or reset Mesh):
+Use the same command for a new installation or an upgrade (do not uninstall the existing roamd package or reset Mesh):
 
 ```sh
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh

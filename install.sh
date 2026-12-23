@@ -6,7 +6,7 @@ RAW="https://raw.githubusercontent.com/$REPO/main"
 FEED_BASE="https://potustoronu222.github.io/roamd"
 FEED_NAME="roamd"
 # Set to 1 only after the independently signed fork feeds are verified.
-FORK_RELEASE_READY=0
+FORK_RELEASE_READY=1
 PACKAGES="roamd luci-app-roamd"
 PACKAGES_RU="luci-i18n-roamd-ru"
 
