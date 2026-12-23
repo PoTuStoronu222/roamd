@@ -1,136 +1,83 @@
-> **Разработка отдельного форка / Independent development fork.** Основа: [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), Apache-2.0. Эта ветка предназначена для сборки и тестов; собственный подписанный фид ещё не опубликован. Не устанавливайте её на рабочие роутеры. Upstream installation commands below describe the original project, not this fork.
-
 <a id="ru"></a>
-
-# roamd — бесшовный роуминг Wi-Fi для OpenWrt
+# roamd — роуминг Wi-Fi и Mesh для OpenWrt
 
 **RU** | [EN](#en)
 
-Клиент цепляется за дальнюю точку и не уходит на ближнюю, держит 2,4 ГГц рядом с
-пустым 5 ГГц, а при переходе рвёт соединение на несколько секунд. `roamd` чинит это
-на стандартном OpenWrt: без `usteer`, `dawn` и правки конфигов руками.
+Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd). Проект сохраняет исходную архитектуру, историю и лицензию Apache-2.0; не требует Freenetic.
 
-## Что это
+[![QA](https://github.com/PoTuStoronu222/roamd/actions/workflows/qa.yml/badge.svg?branch=dev%2Fstandalone-roamd)](https://github.com/PoTuStoronu222/roamd/actions/workflows/qa.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Два пакета:
+## Возможности
 
-* **`roamd`** — демон на C: band steering, 802.11v BSS Transition Management,
-  синхронизация 802.11k Neighbor Report, автонастройка 802.11r.
-* **`luci-app-roamd`** — страница настройки в LuCI (**Сеть → Роуминг Wi-Fi**),
-  русский перевод — отдельным пакетом `luci-i18n-roamd-ru`.
+- 802.11k/v/r, управление переходами между 2,4 и 5 ГГц и между точками доступа, если клиент поддерживает соответствующие механизмы.
+- Mesh с единым контроллером, профилями Wi-Fi, списком клиентов и журналом переходов, проводным или беспроводным транспортом.
+- `roamd` (демон на C), `luci-app-roamd` (Сеть → Роуминг Wi-Fi), `luci-i18n-roamd-ru` (русский перевод).
 
-## Что делает
+## Состояние форка
 
-| Механизм | Назначение |
-|---|---|
-| Band steering | Не отвечает клиенту в непредпочитаемом диапазоне, пока доступен предпочитаемый |
-| 802.11v BTM | Просит подключённого клиента перейти в другой диапазон |
-| 802.11k | Точки обмениваются Neighbor Report — клиент находит соседа без полного сканирования |
-| 802.11k Beacon Request | Демон просит клиента измерить второй диапазон: решение по реальному RSSI |
-| 802.11r | Быстрый переход без повторной аутентификации |
-| Мастер настройки | Создаёт готовую сеть с роумингом по имени, шифрованию и паролю |
-| Автонастройка | Опции 802.11k/v/r прописываются в `/etc/config/wireless` сами |
+Кандидат **1.3.1-r1**, OpenWrt **25.12.7**, `mediatek/filogic`, `aarch64_cortex-a53`. У коммита `13ae4c9` проверены сборка, SHA-256 трёх APK, фактическое содержимое, ABI демона и хостовые тесты. Аппаратные тесты нового кандидата и публичный подписанный фид ещё не завершены. Другие архитектуры присутствуют в матрице сборок, но это не означает подтверждённую совместимость.
 
-Пороги подобраны консервативно: демон вмешивается, только когда переход точно не
-ухудшит связь.
-
-Кроме роуминга внутри одного роутера, `roamd` объединяет несколько устройств OpenWrt
-в **Mesh Wi-Fi-систему** — вкладка **MESH** в LuCI: захват устройства из локальной
-сети, раскатка профиля на узлы, общая таблица клиентов и журнал переходов. Узел
-становится «тупой» точкой доступа в единой подсети — без своего DHCP и NAT, пакеты
-на него контроллер ставит сам, под его ветку и архитектуру. Связь узлов — кабелем
-или по скрытой беспроводной транспортной сети. Один бинарник совмещает обе роли.
+[Тестовая ветка](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [Сборки QA](https://github.com/PoTuStoronu222/roamd/actions) · [Релизы](https://github.com/PoTuStoronu222/roamd/releases)
 
 ## Быстрый старт
 
-Нужен OpenWrt ветки 23.05, 24.10 или 25.12 и два радиоинтерфейса разных диапазонов.
-На роутере:
+**Пока не устанавливайте QA-кандидат на рабочий роутер.** Установщик форка заблокирован до проверки собственного подписанного фида. Старый установщик Ground-Zerro устанавливает оригинальный проект, а не этот форк.
+
+Для проверки платформы без изменения настроек:
 
 ```sh
-wget -O - https://raw.githubusercontent.com/Ground-Zerro/roamd/main/install.sh | sh
+. /etc/openwrt_release
+printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
 ```
 
-Скрипт определит ветку и архитектуру, подключит подписанный репозиторий roamd и
-поставит пакеты штатным `opkg` (или `apk` на 25.12). Повторный запуск обновляет.
-
-Дальше ничего делать не нужно: служба встанет в автозагрузку, параметры 802.11k/v/r
-пропишутся сами. Если сеть с одинаковым именем на обоих диапазонах уже настроена,
-роуминг заработает сразу. Если нет — **Сеть → Роуминг Wi-Fi**, кнопка
-**Создать сеть с роумингом…**.
+Сборка для разработчиков: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (официальный SDK, контроль SHA-256). Все установки и обновления должны использовать подписанные пакеты и корректный фид версии/архитектуры; отключение проверки подписи не требуется.
 
 ## Документация
 
-Подробная документация — [docs/README.md](docs/README.md).
+[Руководство](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Настройки](docs/CONFIGURATION.md) · [Сборка](docs/BUILD.md) · [QA](qa/README.md).
 
-## Лицензия
+## Лицензия и авторство
 
-Apache-2.0, см. [LICENSE](LICENSE).
+[Apache-2.0](LICENSE), оригинальный автор [Ground-Zerro](https://github.com/Ground-Zerro). Изменения самостоятельного форка ведутся в этом репозитории.
 
 ---
-
 <a id="en"></a>
 
-# roamd — seamless Wi-Fi roaming for OpenWrt
+# roamd — Wi-Fi roaming and Mesh for OpenWrt
 
 [RU](#ru) | **EN**
 
-A client clings to a distant access point instead of moving to the near one, stays on
-2.4 GHz next to an idle 5 GHz band, and drops the link for several seconds when it finally
-switches. `roamd` fixes that on stock OpenWrt: without `usteer`, `dawn` or hand-edited
-configuration files.
+Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), preserving its history and Apache-2.0 license. Freenetic is not required.
 
-## What it is
+## Features
 
-Two packages:
+- 802.11k/v/r assisted roaming across 2.4 and 5 GHz and between access points, subject to client support.
+- Mesh controller, Wi-Fi profile synchronization, clients and roaming log, wired or wireless transport.
+- `roamd` (C daemon), `luci-app-roamd` (Network → Wi-Fi Roaming), `luci-i18n-roamd-ru` (Russian translation).
 
-* **`roamd`** — a daemon written in C: band steering, 802.11v BSS Transition Management,
-  802.11k Neighbor Report synchronisation, automatic 802.11r setup.
-* **`luci-app-roamd`** — the settings page in LuCI (**Network → Wi-Fi Roaming**);
-  the Russian translation ships separately as `luci-i18n-roamd-ru`.
+## Status
 
-## What it does
+Candidate **1.3.1-r1**, OpenWrt **25.12.7**, `mediatek/filogic`, `aarch64_cortex-a53`. At commit `13ae4c9`, build, SHA-256 of three APKs, package contents, daemon ABI and host tests were checked. Hardware validation of this candidate and the published signed feed are pending. Other architectures exist in the build matrix; compatibility is not yet verified.
 
-| Mechanism | Purpose |
-|---|---|
-| Band steering | Does not answer a client on the non-preferred band while the preferred one is available |
-| 802.11v BTM | Asks a connected client to move to the other band |
-| 802.11k | Access points exchange Neighbor Reports — a client finds its neighbour without a full scan |
-| 802.11k Beacon Request | The daemon asks the client to measure the other band: the decision is made on real RSSI |
-| 802.11r | Fast transition without a full reauthentication |
-| Setup wizard | Creates a ready roaming network from a name, an encryption type and a password |
-| Automatic configuration | The 802.11k/v/r options are written into `/etc/config/wireless` for you |
-
-Thresholds are deliberately conservative: the daemon steps in only when the transition is
-certain not to make the link worse.
-
-Beyond roaming inside a single router, `roamd` joins several OpenWrt devices into a
-**Mesh Wi-Fi system** — the **MESH** tab in LuCI: capturing a device from the local network,
-rolling the profile out to the nodes, a shared client table and a transition log. A node
-becomes a dumb access point in one common subnet — with no DHCP or NAT of its own; the
-controller installs the packages on it itself, matching the node's branch and architecture.
-Nodes are linked by cable or over a hidden wireless backhaul. One binary covers both roles.
+[Development branch](https://github.com/PoTuStoronu222/roamd/tree/dev/standalone-roamd) · [QA builds](https://github.com/PoTuStoronu222/roamd/actions) · [Releases](https://github.com/PoTuStoronu222/roamd/releases)
 
 ## Quick start
 
-You need OpenWrt 23.05, 24.10 or 25.12 and two radios on different bands. On the router:
+**Do not install the QA candidate on a production router.** The fork installer is gated until its signed feed has been verified. The original Ground-Zerro installer installs upstream, not this fork.
+
+Read-only platform check:
 
 ```sh
-wget -O - https://raw.githubusercontent.com/Ground-Zerro/roamd/main/install.sh | sh
+. /etc/openwrt_release
+printf '%s %s\n' "$DISTRIB_RELEASE" "$DISTRIB_ARCH"
 ```
 
-The script detects the branch and the architecture, connects the signed roamd repository and
-installs the packages with the system's own `opkg` (or `apk` on 25.12). Running it again
-upgrades them.
-
-Nothing else has to be done: the service is added to autostart and the 802.11k/v/r options
-are written on their own. If a network with the same name is already configured on both
-bands, roaming starts working right away. If not — **Network → Wi-Fi Roaming**, the
-**Create a roaming network…** button.
+Developer build: `RELEASE=25.12.7 ./build.sh aarch64_cortex-a53` (official SDK, SHA-256 checked). Install and upgrade only signed packages for the matching release and architecture; signature checks must remain enabled.
 
 ## Documentation
 
-Full documentation (in Russian) — [docs/README.md](docs/README.md).
+[User guide (RU)](docs/USER_GUIDE.md) · [Mesh](docs/MESH.md) · [Configuration](docs/CONFIGURATION.md) · [Build](docs/BUILD.md) · [QA](qa/README.md).
 
-## License
+## License and attribution
 
-Apache-2.0, see [LICENSE](LICENSE).
+[Apache-2.0](LICENSE), original author [Ground-Zerro](https://github.com/Ground-Zerro). This repository maintains the independent fork.

@@ -334,7 +334,7 @@ static bool self_install(const char *branch, const char *arch, const char *name)
 
 	if (mesh_sys_apk())
 		snprintf(cmd, sizeof(cmd),
-			 "apk add --allow-untrusted --repositories-file /dev/null '%s'", path);
+			 "apk add --repositories-file /dev/null '%s'", path);
 	else
 		snprintf(cmd, sizeof(cmd), "opkg install --force-reinstall '%s'", path);
 

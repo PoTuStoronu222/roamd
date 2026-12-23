@@ -63,37 +63,46 @@ feed_url() {
 	echo "$FEED_BASE/feed-$BRANCH-$ARCH"
 }
 
-install_key_opkg() {
-	tmp=/tmp/roamd-feed.pub
-
-	fetch "$RAW/keys/roamd-usign.pub" "$tmp" || {
-		err "Не удалось скачать ключ подписи репозитория"
-		exit 1
-	}
-
-	if command -v usign >/dev/null 2>&1; then
-		fp=$(usign -F -p "$tmp" 2>/dev/null)
+# Verify the selected fork feed before changing persistent package-manager settings.
+prepare_feed() {
+	STAGE=$(mktemp -d /tmp/roamd-feed.XXXXXX) || return 1
+	if [ "$PKG_IS_APK" -eq 1 ]; then
+		STAGED_KEY="$STAGE/roamd-potustoronu.rsa.pub"
+		fetch "$RAW/keys/roamd-apk.rsa.pub" "$STAGED_KEY" &&
+			printf '%s  %s\n' 'b018c027be655cbac1ccfdc78451a8470a2c9b92e9d1477fbdd881abc1df5cdc' "$STAGED_KEY" | sha256sum -c - &&
+			fetch "$(feed_url)/packages.adb" "$STAGE/packages.adb" &&
+			apk --keys-dir "$STAGE" verify "$STAGE/packages.adb"
 	else
-		fetch "$RAW/keys/roamd-usign.fp" /tmp/roamd-feed.fp && fp=$(cat /tmp/roamd-feed.fp)
-		rm -f /tmp/roamd-feed.fp
+		STAGED_KEY="$STAGE/roamd-usign.pub"
+		command -v usign >/dev/null 2>&1 &&
+			fetch "$RAW/keys/roamd-usign.pub" "$STAGED_KEY" &&
+			printf '%s  %s\n' '4f9aefda51a9a8096b76be98498ccda1cedf0abf7c9cfabae695b29e273abb90' "$STAGED_KEY" | sha256sum -c - &&
+			fetch "$(feed_url)/Packages" "$STAGE/Packages" &&
+			fetch "$(feed_url)/Packages.sig" "$STAGE/Packages.sig" &&
+			usign -V -m "$STAGE/Packages" -p "$STAGED_KEY" -x "$STAGE/Packages.sig"
 	fi
+}
 
-	[ -n "$fp" ] || { err "Не удалось определить отпечаток ключа"; rm -f "$tmp"; exit 1; }
+install_checked_key() {
+	key="$1"
+	mkdir -p "$(dirname "$key")" || return 1
+	if [ -e "$key" ]; then
+		cmp -s "$key" "$STAGED_KEY" || {
+			err "Существующий ключ форка отличается; автоматическая замена запрещена"
+			return 1
+		}
+		return 0
+	fi
+	chmod 644 "$STAGED_KEY" && mv "$STAGED_KEY" "$key"
+}
 
-	mkdir -p /etc/opkg/keys
-	mv "$tmp" "/etc/opkg/keys/$fp"
-	msg "Ключ подписи установлен ($fp)"
+install_key_opkg() {
+	[ "$(usign -F -p "$STAGED_KEY" 2>/dev/null)" = 'a55b31901b97722a' ] || return 1
+	install_checked_key '/etc/opkg/keys/a55b31901b97722a' && msg "Ключ подписи установлен"
 }
 
 install_key_apk() {
-	mkdir -p /etc/apk/keys
-
-	fetch "$RAW/keys/roamd-apk.rsa.pub" /etc/apk/keys/roamd-apk.rsa.pub || {
-		err "Не удалось скачать ключ подписи репозитория"
-		exit 1
-	}
-
-	msg "Ключ подписи установлен"
+	install_checked_key /etc/apk/keys/roamd-potustoronu.rsa.pub && msg "Ключ подписи установлен"
 }
 
 add_feed_opkg() {
@@ -200,7 +209,6 @@ main() {
 		msg "Ветка: $BRANCH, архитектура: $ARCH"
 		msg "Репозиторий: $(feed_url)"
 		msg "Пакетный менеджер: $([ "$PKG_IS_APK" -eq 1 ] && echo apk || echo opkg)"
-		exit 0
 	fi
 
 	if [ "$FORK_RELEASE_READY" -ne 1 ]; then
@@ -208,12 +216,18 @@ main() {
 		exit 1
 	fi
 
+	STAGE=
+	trap '[ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
+	prepare_feed || { err "Нет проверенного подписанного фида для этой ветки и архитектуры"; exit 1; }
+	if [ "${1-}" = "--check" ]; then
+		msg "Подписанный индекс проверен; настройки не изменены"
+		exit 0
+	fi
+
 	if [ "$PKG_IS_APK" -eq 1 ]; then
-		install_key_apk
-		add_feed_apk
+		install_key_apk && add_feed_apk || exit 1
 	else
-		install_key_opkg
-		add_feed_opkg
+		install_key_opkg && add_feed_opkg || exit 1
 	fi
 
 	pkg_update || { err "Не удалось обновить список пакетов"; exit 1; }

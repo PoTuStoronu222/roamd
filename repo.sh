@@ -102,24 +102,31 @@ index_feed() {
 		apk="$sdk/staging_dir/host/bin/apk"
 		[ -x "$apk" ] || { echo "в SDK нет apk" >&2; return 1; }
 
-		set -- --allow-untrusted
-		[ -f "$keys/roamd.pem" ] && set -- "$@" --sign-key "$keys/roamd.pem"
-
-		( cd "$dir" && "$apk" mkndx "$@" -o packages.adb ./*.apk ) || return 1
-		echo "  $branch/$arch: packages.adb$([ -f "$keys/roamd.pem" ] && echo ' (подписан)')"
+		[ -s "$keys/roamd.pem" ] && [ -s "$ROOT/keys/roamd-apk.rsa.pub" ] || {
+			echo "  отсутствует ключ подписи APK" >&2; return 1;
+		}
+		# SDK outputs are unsigned; accept them only as input to offline signing.
+		# Never bypass trust for verification, indexing signed artifacts or installation.
+		for file in "$dir"/*.apk; do
+			"$apk" --allow-untrusted adbsign --reset-signatures --sign-key "$keys/roamd.pem" "$file" || return 1
+			"$apk" --keys-dir "$ROOT/keys" verify "$file" || return 1
+		done
+		( cd "$dir" && "$apk" --keys-dir "$ROOT/keys" mkndx --sign-key "$keys/roamd.pem" -o packages.adb ./*.apk ) || return 1
+		"$apk" --keys-dir "$ROOT/keys" verify "$dir/packages.adb" || return 1
+		echo "  $branch/$arch: APK и packages.adb подписаны и проверены"
 		return 0
 	fi
 
-	index_dir "$dir"
-
-	if [ -f "$keys/roamd.sec" ]; then
-		usign="$sdk/staging_dir/host/bin/usign"
-		[ -x "$usign" ] || { echo "в SDK нет usign" >&2; return 1; }
-
-		"$usign" -S -m "$dir/Packages" -s "$keys/roamd.sec" -x "$dir/Packages.sig" || return 1
-		gzip -kf "$dir/Packages"
-		echo "  $branch/$arch: Packages подписан"
-	fi
+	[ -s "$keys/roamd.sec" ] && [ -s "$ROOT/keys/roamd-usign.pub" ] || {
+		echo "  отсутствует ключ подписи IPK фида" >&2; return 1;
+	}
+	index_dir "$dir" || return 1
+	usign="$sdk/staging_dir/host/bin/usign"
+	[ -x "$usign" ] || { echo "в SDK нет usign" >&2; return 1; }
+	"$usign" -S -m "$dir/Packages" -s "$keys/roamd.sec" -x "$dir/Packages.sig" || return 1
+	"$usign" -V -m "$dir/Packages" -p "$ROOT/keys/roamd-usign.pub" -x "$dir/Packages.sig" || return 1
+	gzip -kf "$dir/Packages" || return 1
+	echo "  $branch/$arch: Packages подписан и проверен"
 }
 
 release_assets() {

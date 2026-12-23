@@ -98,7 +98,8 @@ jobs:
           USIGN_SECRET: ${{ secrets.USIGN_SECRET }}
           APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
         run: |
-          mkdir -p /tmp/keys
+          umask 077
+          mkdir -m 700 -p /tmp/keys
           if [ "${{ matrix.branch }}" = "25.12" ]; then
             test -n "$APK_SIGN_KEY" || { echo "APK signing key missing" >&2; exit 1; }
           else
@@ -109,7 +110,9 @@ jobs:
           chmod 600 /tmp/keys/* 2>/dev/null || true
 
       - name: Build repository index
-        run: ./repo.sh index-feed ${{ matrix.branch }} ${{ matrix.arch }} /tmp/keys
+        run: |
+          trap 'rm -rf /tmp/keys' EXIT
+          ./repo.sh index-feed ${{ matrix.branch }} ${{ matrix.arch }} /tmp/keys
 
       - uses: actions/upload-artifact@v7
         with:

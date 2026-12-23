@@ -44,6 +44,33 @@ static bool node_has_luci(const char *addr)
 	return !mesh_ssh(addr, "[ -d /www/luci-static ]", NULL, 0, NODE_SSH_SHORT);
 }
 
+/* Trust only the fork signing key that the controller already uses. A node
+ * may independently trust a custom repository key; never replace it. */
+static bool node_apk_key(const char *addr)
+{
+	char sum[65], cmd[1024];
+	int written;
+	const char *tmp = "/tmp/roamd-fork-signing.pub";
+
+	if (access(ROAMD_APK_KEY, R_OK))
+		return true; /* apk itself must still verify the package on the node. */
+
+	if (!roam_sha256_file(ROAMD_APK_KEY, sum, sizeof(sum)) ||
+	    !mesh_scp(ROAMD_APK_KEY, addr, tmp))
+		return false;
+
+	written = snprintf(cmd, sizeof(cmd),
+		 "echo '%s  %s' | sha256sum -c >/dev/null 2>&1 || { rm -f '%s'; exit 1; }; "
+		 "mkdir -p /etc/apk/keys || exit 1; "
+		 "if [ -e '" ROAMD_APK_KEY "' ]; then cmp -s '%s' '" ROAMD_APK_KEY "' || { rm -f '%s'; exit 1; }; "
+		 "else chmod 644 '%s' && mv '%s' '" ROAMD_APK_KEY "' || exit 1; fi; rm -f '%s'",
+		 sum, tmp, tmp, tmp, tmp, tmp, tmp, tmp);
+	if (written < 0 || (size_t)written >= sizeof(cmd))
+		return false;
+
+	return !mesh_ssh(addr, cmd, NULL, 0, NODE_SSH_SHORT);
+}
+
 static int pkg_push(const char *addr, const char *path, bool apk, bool force)
 {
 	char cmd[2048], install[192], remote[128], sum[65], out[128];
@@ -53,12 +80,15 @@ static int pkg_push(const char *addr, const char *path, bool apk, bool force)
 	file = file ? file + 1 : path;
 	snprintf(remote, sizeof(remote), "/tmp/%s", file);
 
+	if (apk && !node_apk_key(addr))
+		return 1;
+
 	if (!roam_sha256_file(path, sum, sizeof(sum)) || !mesh_scp(path, addr, remote))
 		return 1;
 
 	if (apk)
 		snprintf(install, sizeof(install),
-			 "apk add --allow-untrusted --repositories-file /dev/null '%s'", remote);
+			 "apk add --repositories-file /dev/null '%s'", remote);
 	else
 		snprintf(install, sizeof(install), "opkg install%s '%s'",
 			 force ? " --force-reinstall" : "", remote);

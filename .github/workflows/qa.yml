@@ -16,6 +16,7 @@ jobs:
       - run: python3 qa/test-regressions.py
       - run: python3 qa/test-rpc-ui.py
       - run: python3 qa/test-package-trust.py
+      - run: python3 qa/test-signing-policy.py
       - run: for f in build.sh repo.sh install.sh; do sh -n "$f" || exit 1; done
       - run: |
           for f in package/luci-app-roamd/htdocs/luci-static/resources/view/roamd/*.js; do node --check "$f" || exit 1; done
@@ -36,8 +37,21 @@ jobs:
           name: sdk-log
           path: build/**/build.log
           if-no-files-found: ignore
+      - name: Sign and independently verify QA packages and index
+        env:
+          APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
+        run: |
+          set -eu
+          umask 077
+          test -n "$APK_SIGN_KEY"
+          signing_dir=$(mktemp -d)
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s\n' "$APK_SIGN_KEY" > "$signing_dir/roamd.pem"
+          ./repo.sh index-feed 25.12 aarch64_cortex-a53 "$signing_dir"
+      - name: Verify installer preflight against signed QA feed
+        run: sh qa/test-feed-preflight.sh "$PWD/build/sdk-25.12.7-mediatek-filogic/staging_dir/host/bin/apk" "$PWD/dist/25.12/aarch64_cortex-a53"
       - name: Hash and upload for QA only
-        run: (cd dist/25.12/aarch64_cortex-a53 && sha256sum *.apk > SHA256SUMS)
+        run: (cd dist/25.12/aarch64_cortex-a53 && sha256sum *.apk packages.adb > SHA256SUMS)
       - uses: actions/upload-artifact@v7
         with:
           name: roamd-qa-25.12-filogic

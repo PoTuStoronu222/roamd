@@ -11,7 +11,7 @@ This fork preserves upstream Ground-Zerro history and Apache-2.0 licensing. The 
 - Failed RPC setup: release any allocated HTTPS context and client, cancel any pending completion and reject allocation failure instead of silently sending an empty payload. Test injected failing stages on the host.
 - Mesh instructions: remove the fixed white background and red foreground responsible for unreadable dark-theme enrollment text. Use inherited theme colors. Static UI verification only, until a browser test on supported LuCI themes.
 
-- Package downloads now require a successfully loaded CA/pinned certificate, never follow HTTP downgrades, and reject incomplete/oversized responses. The service explicitly depends on the system CA bundle. Existing APK node delivery still uses the upstream trusted-index/hash transfer mechanism; package signing and verified index migration remain a release gate.
+- Package downloads now require a successfully loaded CA/pinned certificate, never follow HTTP downgrades, and reject incomplete/oversized responses. The service explicitly depends on the system CA bundle. The new release pipeline signs each APK and the APK index, verifies them before artifact upload, and requires trusted packages for node/self installation. The controller copies only the already-installed public fork key by SSH and verifies the SHA-256. Hardware validation and the published feed are still release gates.
 
 ## Tests
 

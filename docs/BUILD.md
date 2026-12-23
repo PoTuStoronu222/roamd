@@ -1,9 +1,9 @@
 # Сборка и выпуск
 
-> Документация для версии **roamd 1.3.0-r2** (веб-интерфейс **luci-app-roamd 1.3.0-r2**).
+> Документация для версии **roamd 1.3.1-r1 (QA)** (веб-интерфейс **luci-app-roamd 1.3.1-r1 (QA)**).
 >
-> Проект передан [freenetic](https://github.com/unisequence/freenetic) — дальнейшее
-> развитие идёт в его рамках.
+> Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), Apache-2.0.
+> Эта документация описывает кандидат; подписанный публичный фид и аппаратный тест ещё не завершены.
 
 Пакеты собираются штатным OpenWrt SDK. Сборку под матрицу веток и архитектур выполняет
 `build.sh`, индексы и публикацию — `repo.sh`, выпуск — GitHub Actions.
@@ -119,8 +119,8 @@ make package/roamd/compile package/luci-app-roamd/compile -j$(nproc)
 
 | Файл | Строка |
 |---|---|
-| `package/roamd/Makefile` | `PKG_VERSION:=1.3.0-r2` |
-| `package/luci-app-roamd/Makefile` | `PKG_VERSION:=1.3.0-r2`, `PKG_PO_VERSION:=$(PKG_VERSION)` |
+| `package/roamd/Makefile` | `PKG_VERSION:=1.3.1-r1` |
+| `package/luci-app-roamd/Makefile` | `PKG_VERSION:=1.3.1-r1`, `PKG_PO_VERSION:=$(PKG_VERSION)` |
 
 * Пакеты нумеруются независимо: изменился демон — поднимается версия `roamd`,
   изменился интерфейс — `luci-app-roamd`.
@@ -144,16 +144,16 @@ make package/roamd/compile package/luci-app-roamd/compile -j$(nproc)
 фиксированному адресу. Поэтому на каждую пару «ветка × архитектура» заведён **свой релиз с
 постоянным тегом** `feed-<ветка>-<архитектура>`. Эти релизы перезаписываются при каждом выпуске.
 Рядом создаётся версионный релиз `v<версия>` со всеми пакетами сразу; имена файлов начинаются с
-ветки и архитектуры (`25.12-x86_64-roamd-1.3.0-r2.apk`).
+ветки и архитектуры (`25.12-x86_64-roamd-1.3.1-r1.apk`).
 
 **Раздача — GitHub Pages.** После публикации релизов все `feed-*` собираются в один сайт, и его
 адрес — адрес репозитория:
 
 ```
-https://ground-zerro.github.io/roamd/feed-24.10-mipsel_24kc
+https://potustoronu222.github.io/roamd/feed-24.10-mipsel_24kc
         └─ Packages, Packages.gz, Packages.sig, roamd_*.ipk, luci-app-roamd_*.ipk, …
 
-https://ground-zerro.github.io/roamd/feed-25.12-aarch64_cortex-a53
+https://potustoronu222.github.io/roamd/feed-25.12-aarch64_cortex-a53
         └─ packages.adb, roamd-*.apk, luci-app-roamd-*.apk, …
 ```
 
@@ -168,14 +168,13 @@ https://ground-zerro.github.io/roamd/feed-25.12-aarch64_cortex-a53
 собирается из всех релизов `feed-*` и заменяется целиком, индекс и пакеты в нём всегда
 согласованы.
 
-Для своего форка: в настройках репозитория Settings → Pages → Source выбрать «GitHub Actions» и
-заменить адрес Pages в `install.sh` (`FEED_BASE`) и в демоне (`MESH_PKG_URL_DEFAULT` в
-`package/roamd/src/mesh.h`).
+Для этого форка Settings → Pages → Source уже настроен на GitHub Actions. Адрес фида в `install.sh` (`FEED_BASE`) и в демоне (`MESH_PKG_URL_DEFAULT`) указывает на `PoTuStoronu222/roamd`; публичная публикация пока заблокирована.
 
 ### Подпись
 
 Проверка подписи в OpenWrt включена по умолчанию. Индекс подписывается `usign` для веток 23.05
-и 24.10 и ключом RSA для 25.12. Публичные ключи лежат в `keys/`, оттуда их берёт `install.sh`.
+и 24.10, а в 25.12 отдельно подписываются каждый APK и `packages.adb` ключом RSA.
+Перед загрузкой артефактов `apk verify` обязан проверить все подписи по публичному ключу. Публичные ключи лежат в `keys/`, оттуда их берёт `install.sh`.
 
 Ключи для своего форка:
 
@@ -194,7 +193,7 @@ openssl rsa -in roamd.pem -pubout -out keys/roamd-apk.rsa.pub
 
 `.github/workflows/release.yml` запускается по тегу `v*` или вручную (можно указать ветки через
 пробел). Версия выпуска берётся из тега, при ручном запуске — из строки `version` в самом
-workflow (`1.3.0-r2`); она должна совпадать с `PKG_VERSION`, иначе пакеты уйдут в чужой
+workflow (`1.3.1-r1`); она должна совпадать с `PKG_VERSION`, иначе пакеты уйдут в чужой
 версионный релиз.
 
 | Задача | Действие |
