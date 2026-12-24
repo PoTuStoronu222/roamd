@@ -7,7 +7,7 @@
 Клиент цепляется за дальнюю точку и не уходит на ближнюю, держит 2,4 ГГц рядом с
 пустым 5 ГГц, а при переходе рвёт соединение на несколько секунд. `roamd` помогает решить эти проблемы на стандартном OpenWrt: без `usteer`, `dawn` и ручной настройки параметров роуминга.
 
-Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), не требующий Freenetic.
+Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), не требующий Freenetic. В версии 1.4.3-r1 также адаптированы улучшения [teuchezh/roamd](https://github.com/teuchezh/roamd).
 
 [![Release](https://img.shields.io/github/v/release/PoTuStoronu222/roamd)](https://github.com/PoTuStoronu222/roamd/releases/latest) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -27,7 +27,7 @@
 | Band steering | Не отвечает клиенту в непредпочитаемом диапазоне, пока доступен предпочитаемый |
 | 802.11v BTM | Просит подключённого клиента перейти в другой диапазон |
 | 802.11k | Точки обмениваются Neighbor Report — клиент находит соседа без полного сканирования |
-| 802.11k Beacon Request | Демон просит клиента измерить второй диапазон: решение по реальному RSSI |
+| 802.11k Beacon Request | Демон просит поддерживающего 802.11k клиента измерить другой доступный диапазон: решение по реальному RSSI |
 | 802.11r | Быстрый переход без повторной аутентификации |
 | Мастер настройки | Создаёт готовую сеть с роумингом по имени, шифрованию и паролю |
 | 6 ГГц | Отдельный диапазон, измерения и правила привязки клиентов с поддержкой WPA3 |
@@ -46,7 +46,7 @@
 
 ## Быстрый старт
 
-Нужен OpenWrt ветки 23.05, 24.10 или 25.12 и два радиоинтерфейса разных диапазонов.
+Нужен OpenWrt ветки 23.05, 24.10 или 25.12. Для переключения между диапазонами нужны как минимум два радиоинтерфейса разных диапазонов; 6 ГГц поддерживается при наличии подходящего оборудования.
 На роутере по SSH:
 
 ```sh
@@ -60,7 +60,7 @@ wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/r
 возможен краткий перерыв Wi-Fi.
 
 Служба добавляется в автозагрузку и автоматически настраивает 802.11k/v/r. Если сеть
-с одинаковыми именем, шифрованием и паролем на обоих диапазонах уже настроена, мастер не нужен.
+с одинаковым SSID, паролем и совместимым шифрованием на используемых диапазонах уже настроена, мастер не нужен. Для 6 ГГц мастер использует WPA3-SAE с обязательной защитой управляющих кадров (PMF).
 Иначе откройте **Сеть → Роуминг Wi-Fi** и нажмите **Создать сеть с роумингом…**.
 Подробные требования, в том числе к hostapd/wpad, приведены в [руководстве](docs/USER_GUIDE.md).
 
@@ -103,7 +103,7 @@ A client clings to a distant access point instead of moving to the near one, sta
 2.4 GHz next to an idle 5 GHz band, and drops the link for several seconds when it finally
 switches. `roamd` helps address these problems on stock OpenWrt, without `usteer`, `dawn` or manually tuning roaming parameters.
 
-Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), with no Freenetic dependency.
+Independent fork of [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), with no Freenetic dependency. Version 1.4.3-r1 also adapts improvements from [teuchezh/roamd](https://github.com/teuchezh/roamd).
 
 [![Release](https://img.shields.io/github/v/release/PoTuStoronu222/roamd)](https://github.com/PoTuStoronu222/roamd/releases/latest) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -123,7 +123,7 @@ Two packages:
 | Band steering | Does not answer a client on the non-preferred band while the preferred one is available |
 | 802.11v BTM | Asks a connected client to move to the other band |
 | 802.11k | Access points exchange Neighbor Reports — a client finds its neighbour without a full scan |
-| 802.11k Beacon Request | The daemon asks the client to measure the other band: the decision is made on real RSSI |
+| 802.11k Beacon Request | The daemon asks an 802.11k-capable client to measure another available band: the decision is made on real RSSI |
 | 802.11r | Fast transition without a full reauthentication |
 | Setup wizard | Creates a ready roaming network from a name, an encryption type and a password |
 | 6 GHz | Separate radio band, measurements and client restrictions with WPA3 support |
@@ -142,7 +142,7 @@ Nodes are linked by cable or over a hidden wireless backhaul. One binary covers 
 
 ## Quick start
 
-You need OpenWrt 23.05, 24.10 or 25.12 and two radios on different bands. On the router via SSH:
+You need OpenWrt 23.05, 24.10 or 25.12. Steering between bands requires at least two radios on different bands; 6 GHz requires suitable hardware. On the router via SSH:
 
 ```sh
 wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/roamd/main/install.sh && sh /tmp/roamd-install.sh
@@ -154,8 +154,8 @@ existing roamd packages while preserving the standard `/etc/config/roamd` config
 Do not uninstall the existing package or re-enroll Mesh nodes just to upgrade.
 Back up settings before updating; Wi-Fi may briefly be interrupted.
 
-The service is added to autostart and automatically configures 802.11k/v/r. If both bands
-already share the same SSID, encryption and password, the setup wizard is unnecessary.
+The service is added to autostart and automatically configures 802.11k/v/r. If the active bands
+already share the same SSID, password and compatible encryption, the setup wizard is unnecessary. For 6 GHz the wizard uses WPA3-SAE with mandatory protected management frames (PMF).
 Otherwise, open **Network → Wi-Fi Roaming** and choose **Create a roaming network…**.
 See the [user guide (RU)](docs/USER_GUIDE.md) for requirements, including hostapd/wpad.
 
