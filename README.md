@@ -66,7 +66,7 @@ wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/r
 
 ## Версия и обновления
 
-[**1.4.3-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.4.3-r1) · [Что нового](CHANGELOG.md)
+[**1.4.4-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.4.4-r1) · [Что нового](CHANGELOG.md)
 
 | OpenWrt | Формат | Архитектур |
 |---|---|---:|
@@ -161,7 +161,7 @@ See the [user guide (RU)](docs/USER_GUIDE.md) for requirements, including hostap
 
 ## Version and updates
 
-[**1.4.3-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.4.3-r1) · [Changelog](CHANGELOG.md)
+[**1.4.4-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.4.4-r1) · [Changelog](CHANGELOG.md)
 
 | OpenWrt | Format | Architectures |
 |---|---|---:|

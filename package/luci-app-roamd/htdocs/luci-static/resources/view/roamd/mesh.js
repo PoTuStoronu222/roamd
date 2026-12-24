@@ -4775,9 +4775,9 @@ return view.extend({
 	render: function(data) {
 		var state = Array.isArray(data) ? (data[0] || {}) : (data || {});
 
-		common.ensureStyle();
-
-		var container = E('div', { 'class': 'roamd-ui' }, [ E('h2', {}, _('Mesh Wi-Fi system')) ]);
+		var container = E('div', { 'class': 'roamd-ui' }, [
+			common.styleLink(), E('h2', {}, _('Mesh Wi-Fi system'))
+		]);
 
 		readOnly = common.isNode(state);
 		nodeUiOpen = !!state.node_ui;

@@ -120,26 +120,14 @@ function signed(value) {
 	return (n > 0x7fffffff) ? n - 4294967296 : n;
 }
 
-function ensureStyle() {
-	var href, link;
-
-	if (typeof document == 'undefined')
-		return;
-
-	href = L.resource('view/roamd/roamd.css') + '?v=1.4.3-r1';
-	link = document.getElementById('roamd-style');
-
-	if (!link) {
-		document.querySelector('head').appendChild(E('link', {
-			'id': 'roamd-style',
-			'rel': 'stylesheet',
-			'href': href
-		}));
-		return;
-	}
-
-	if (link.getAttribute('href') !== href)
-		link.setAttribute('href', href);
+/* The stylesheet belongs to the returned view, not the document head. A SPA
+ * theme can re-host and disable a head stylesheet owned by another route;
+ * Mesh and Roaming share CSS but have different dispatch paths. */
+function styleLink() {
+	return E('link', {
+		'rel': 'stylesheet',
+		'href': L.resource('view/roamd/roamd.css') + '?v=1.4.4-r1'
+	});
 }
 
 function facts(rows) {
@@ -205,7 +193,7 @@ return baseclass.extend({
 	note: note,
 	twoLine: twoLine,
 	signed: signed,
-	ensureStyle: ensureStyle,
+	styleLink: styleLink,
 	facts: facts,
 	pill: pill,
 	dbmText: dbmText,

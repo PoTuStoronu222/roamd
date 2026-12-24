@@ -1,6 +1,6 @@
 # Сборка и выпуск
 
-> Документация для версии **roamd 1.4.3-r1** (веб-интерфейс **luci-app-roamd 1.4.3-r1**).
+> Документация для версии **roamd 1.4.4-r1** (веб-интерфейс **luci-app-roamd 1.4.4-r1**).
 >
 > Самостоятельный форк [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd), Apache-2.0.
 > Подписанные фиды предусмотрены для 98 пар «ветка × архитектура».
@@ -117,8 +117,8 @@ make package/roamd/compile package/luci-app-roamd/compile -j$(nproc)
 
 | Файл | Строка |
 |---|---|
-| `package/roamd/Makefile` | `PKG_VERSION:=1.4.3-r1` |
-| `package/luci-app-roamd/Makefile` | `PKG_VERSION:=1.4.3-r1`, `PKG_PO_VERSION:=$(PKG_VERSION)` |
+| `package/roamd/Makefile` | `PKG_VERSION:=1.4.4-r1` |
+| `package/luci-app-roamd/Makefile` | `PKG_VERSION:=1.4.4-r1`, `PKG_PO_VERSION:=$(PKG_VERSION)` |
 
 * Пакеты нумеруются независимо: изменился демон — поднимается версия `roamd`,
   изменился интерфейс — `luci-app-roamd`.
@@ -142,7 +142,7 @@ make package/roamd/compile package/luci-app-roamd/compile -j$(nproc)
 фиксированному адресу. Поэтому на каждую пару «ветка × архитектура» заведён **свой релиз с
 постоянным тегом** `feed-<ветка>-<архитектура>`. Эти релизы перезаписываются при каждом выпуске.
 Рядом создаётся версионный релиз `v<версия>` со всеми пакетами сразу; имена файлов начинаются с
-ветки и архитектуры (`25.12-x86_64-roamd-1.4.3-r1.apk`).
+ветки и архитектуры (`25.12-x86_64-roamd-1.4.4-r1.apk`).
 
 **Раздача — GitHub Pages.** После публикации релизов все `feed-*` собираются в один сайт, и его
 адрес — адрес репозитория:

@@ -696,7 +696,6 @@ return view.extend({
 	render: function (data) {
 		var m, s, sub, o;
 
-		common.ensureStyle();
 		statusData = data[0] || {};
 		hostHints = data[1] || {};
 		meshState = data[2] || {};
@@ -917,6 +916,7 @@ return view.extend({
 		if (!common.isNode(meshState))
 			return m.render().then(function (node) {
 				node.classList.add('roamd-ui');
+				node.insertBefore(common.styleLink(), node.firstChild);
 				node.addEventListener('cbi-tab-active', toggleActions, true);
 				return node;
 			});
@@ -925,7 +925,7 @@ return view.extend({
 		this.handleReset = null;
 
 		return m.render().then(function (form) {
-			return E('div', { 'class': 'roamd-ui' }, [ common.controlBanner(meshState), form ]);
+			return E('div', { 'class': 'roamd-ui' }, [ common.styleLink(), common.controlBanner(meshState), form ]);
 		});
 	}
 });

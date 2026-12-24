@@ -1,3 +1,19 @@
+# roamd 1.4.4-r1
+
+## Исправления
+
+- Исправлена периодическая потеря оформления страниц Mesh и роуминга при переходах между ними в SPA-теме Footstrap: каждая страница теперь самостоятельно загружает общий CSS.
+- Добавлен регрессионный тест жизненного цикла стилей, включая режим управляемого узла.
+- CSS, алгоритмы роуминга и настройки сети не изменены.
+
+## Fixes
+
+- Fix intermittent loss of Mesh and roaming page styles when navigating in the Footstrap SPA theme: each view now owns its shared stylesheet link.
+- Add a stylesheet-lifetime regression test covering the managed-node view.
+- No changes to CSS rules, roaming algorithms or network configuration.
+
+---
+
 # roamd 1.4.3-r1
 
 ## Изменения
