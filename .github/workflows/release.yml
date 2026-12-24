@@ -172,9 +172,37 @@ jobs:
           [ "$GITHUB_REF" = refs/heads/main ]
           [ -z "$WANTED_BRANCHES" ]
           case "$QA_RUN" in ''|*[!0-9]*) exit 1 ;; esac
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" > /tmp/qa-run.json
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/jobs?per_page=100" > /tmp/qa-jobs.json
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/artifacts?per_page=100" > /tmp/qa-artifacts.json
+          # Request small pages to avoid GitHub 502 on large job responses.
+          # Retry transient API failures, never reuse partial stdout.
+          fetch_qa() {
+            out=$1; shift
+            for attempt in 1 2 3; do
+              if gh api "$@" > "$out.tmp"; then
+                mv "$out.tmp" "$out"
+                return 0
+              fi
+              [ "$attempt" -eq 3 ] || sleep $((attempt * 3))
+            done
+            rm -f "$out.tmp"
+            return 1
+          }
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN"
+          fetch_qa /tmp/qa-run.json "$api"
+          fetch_qa /tmp/qa-jobs-pages.json --paginate --slurp "$api/jobs?filter=latest&per_page=30"
+          fetch_qa /tmp/qa-artifacts-pages.json --paginate --slurp "$api/artifacts?per_page=30"
+          python3 - <<'PYTHON'
+          import json
+          for key in ("jobs", "artifacts"):
+              with open(f"/tmp/qa-{key}-pages.json") as f:
+                  pages = json.load(f)
+              assert isinstance(pages, list) and pages
+              total = pages[0]["total_count"]
+              assert all(p["total_count"] == total for p in pages)
+              items = [item for p in pages for item in p[key]]
+              assert len(items) == total == len({item["id"] for item in items})
+              with open(f"/tmp/qa-{key}.json", "w") as f:
+                  json.dump({"total_count": total, key: items}, f)
+          PYTHON
           python3 qa/matrix.py all > /tmp/qa-matrix.json
           python3 qa/verify-publish.py metadata /tmp/qa-run.json /tmp/qa-jobs.json /tmp/qa-artifacts.json /tmp/qa-matrix.json "$GITHUB_REPOSITORY" "$QA_RUN" > /tmp/qa-source
           sha=$(cat /tmp/qa-source)
