@@ -55,6 +55,8 @@ static const char *band_str(uint8_t band)
 		return "2.4";
 	if (band == BAND_HIGH)
 		return "5";
+	if (band == BAND_6)
+		return "6";
 	return "";
 }
 
@@ -64,6 +66,8 @@ static uint8_t band_parse(struct blob_attr *attr)
 
 	if (!strcmp(s, "5"))
 		return BAND_HIGH;
+	if (!strcmp(s, "6"))
+		return BAND_6;
 	if (!strcmp(s, "2.4"))
 		return BAND_LOW;
 	return MESH_BAND_NA;
@@ -331,6 +335,17 @@ void mesh_log_dump(struct blob_buf *b, unsigned int limit)
 	}
 
 	blobmsg_close_array(b, arr);
+}
+
+void mesh_log_foreach(void (*cb)(const struct mesh_event *ev, void *priv), void *priv)
+{
+	unsigned int i;
+
+	if (!cb)
+		return;
+
+	for (i = 0; i < ring_count; i++)
+		cb(&ring[(ring_head + i) % MESH_LOG_MAX], priv);
 }
 
 enum {

@@ -30,6 +30,8 @@
 | 802.11k Beacon Request | Демон просит клиента измерить второй диапазон: решение по реальному RSSI |
 | 802.11r | Быстрый переход без повторной аутентификации |
 | Мастер настройки | Создаёт готовую сеть с роумингом по имени, шифрованию и паролю |
+| 6 ГГц | Отдельный диапазон, измерения и правила привязки клиентов с поддержкой WPA3 |
+| Учёт нагрузки | Использует фактический трафик и загрузку эфира вместо одной скорости PHY |
 | Автонастройка | Опции 802.11k/v/r прописываются в `/etc/config/wireless` сами |
 
 Пороги подобраны консервативно, чтобы снизить риск ухудшения связи и лишних переключений.
@@ -40,7 +42,7 @@
 сети, раскатка профиля на узлы, общая таблица клиентов и журнал переходов. Узел
 становится обычной точкой доступа в единой подсети — без своего DHCP и NAT, пакеты
 на него контроллер ставит сам, под его ветку и архитектуру. Связь узлов — кабелем
-или по скрытой беспроводной транспортной сети. Один бинарник совмещает обе роли.
+или по скрытой беспроводной транспортной сети. Один бинарник совмещает обе роли. В разделе узлов доступны компактная панель и интерактивная карта Mesh с клиентами, типом связи и измеренной скоростью. Подбор порогов по журналу переходов показывает рекомендации до применения.
 
 ## Быстрый старт
 
@@ -64,7 +66,7 @@ wget -O /tmp/roamd-install.sh https://raw.githubusercontent.com/PoTuStoronu222/r
 
 ## Версия и обновления
 
-[**1.3.2-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1) · [Что нового](CHANGELOG.md)
+[**1.4.3-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.4.3-r1) · [Что нового](CHANGELOG.md)
 
 | OpenWrt | Формат | Архитектур |
 |---|---|---:|
@@ -124,6 +126,8 @@ Two packages:
 | 802.11k Beacon Request | The daemon asks the client to measure the other band: the decision is made on real RSSI |
 | 802.11r | Fast transition without a full reauthentication |
 | Setup wizard | Creates a ready roaming network from a name, an encryption type and a password |
+| 6 GHz | Separate radio band, measurements and client restrictions with WPA3 support |
+| Load-aware steering | Uses measured traffic and airtime instead of PHY rate alone |
 | Automatic configuration | The 802.11k/v/r options are written into `/etc/config/wireless` for you |
 
 Thresholds are deliberately conservative to reduce unnecessary transitions and the risk of a weaker link.
@@ -134,7 +138,7 @@ Beyond roaming inside a single router, `roamd` joins several OpenWrt devices int
 rolling the profile out to the nodes, a shared client table and a transition log. A node
 becomes a standard access point in one common subnet — with no DHCP or NAT of its own; the
 controller installs the packages on it itself, matching the node's branch and architecture.
-Nodes are linked by cable or over a hidden wireless backhaul. One binary covers both roles.
+Nodes are linked by cable or over a hidden wireless backhaul. One binary covers both roles. The Nodes page offers a dashboard and an interactive map with clients, links and measured traffic. Threshold recommendations are calculated from logged transitions and shown before application.
 
 ## Quick start
 
@@ -157,7 +161,7 @@ See the [user guide (RU)](docs/USER_GUIDE.md) for requirements, including hostap
 
 ## Version and updates
 
-[**1.3.2-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.3.2-r1) · [Changelog](CHANGELOG.md)
+[**1.4.3-r1**](https://github.com/PoTuStoronu222/roamd/releases/tag/v1.4.3-r1) · [Changelog](CHANGELOG.md)
 
 | OpenWrt | Format | Architectures |
 |---|---|---:|

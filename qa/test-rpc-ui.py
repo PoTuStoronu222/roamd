@@ -75,9 +75,8 @@ int main(void) {
 
 def test_ui():
     src=UI.read_text()
-    intro=src[src.index('function renderNodes(state) {'):src.index('\n\tvar deps =',src.index('function renderNodes(state) {'))]
+    intro=src[src.index('function discoverDialog() {'):src.index('\n\tfunction scan()',src.index('function discoverDialog() {'))]
     assert 'background:transparent;color:inherit' in intro
-    assert 'border:1px solid currentColor' in intro
     assert re.search(r"E\('strong', \{\},\s*_\('Connect a LAN port",intro)
     assert 'background:#' not in intro and 'color:#' not in intro
     subprocess.run(['node','--check',str(UI)],check=True)

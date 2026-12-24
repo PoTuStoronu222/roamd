@@ -38,17 +38,49 @@ static void provision_run(struct uloop_timeout *t)
 
 const char *roam_band_name(enum roam_band band)
 {
-	return band == BAND_LOW ? "2.4" : "5";
+	switch (band) {
+	case BAND_LOW:
+		return "2.4";
+	case BAND_6:
+		return "6";
+	default:
+		return "5";
+	}
 }
 
 uint8_t roam_band_bit(enum roam_band band)
 {
-	return band == BAND_LOW ? MESH_BAND_24 : MESH_BAND_5;
+	switch (band) {
+	case BAND_LOW:
+		return MESH_BAND_24;
+	case BAND_6:
+		return MESH_BAND_6;
+	default:
+		return MESH_BAND_5;
+	}
 }
 
-static enum roam_band band_from_freq(int freq)
+enum roam_band roam_band_from_freq(int freq)
 {
-	return freq < 3000 ? BAND_LOW : BAND_HIGH;
+	/* 5 GHz channel centers stay below 5925; 6 GHz starts there. */
+	if (freq < 3000)
+		return BAND_LOW;
+	if (freq >= 5925)
+		return BAND_6;
+
+	return BAND_HIGH;
+}
+
+const char *roam_signal_field(enum roam_band band, bool age)
+{
+	switch (band) {
+	case BAND_LOW:
+		return age ? "signal_24_age" : "signal_24";
+	case BAND_6:
+		return age ? "signal_6_age" : "signal_6";
+	default:
+		return age ? "signal_5_age" : "signal_5";
+	}
 }
 
 int roam_bss_invoke(struct roam_bss *bss, const char *method, struct blob_buf *buf)
@@ -92,7 +124,7 @@ struct roam_bss *roam_bss_by_bssid(const uint8_t *bssid)
 
 struct roam_bss *roam_bss_target(const struct roam_bss *from)
 {
-	struct roam_bss *bss;
+	struct roam_bss *bss, *low = NULL, *high = NULL, *six = NULL, *other = NULL;
 
 	list_for_each_entry(bss, &roam_bss_list, list) {
 		if (bss == from || !roam_bss_matches(bss))
@@ -100,10 +132,159 @@ struct roam_bss *roam_bss_target(const struct roam_bss *from)
 		if (bss->band == from->band || strcmp(bss->ssid, from->ssid))
 			continue;
 
-		return bss;
+		if (!other)
+			other = bss;
+		if (bss->band == BAND_LOW)
+			low = bss;
+		else if (bss->band == BAND_6)
+			six = bss;
+		else if (bss->band == BAND_HIGH)
+			high = bss;
 	}
 
+	/* prefer_band=6 aims at 6 GHz. The caller moves a client there only when
+	 * 6 GHz is stronger, so a weaker 6 GHz target is not taken. */
+	if (config.prefer == PREFER_6) {
+		if (from->band != BAND_6 && six)
+			return six;
+		if (high)
+			return high;
+		if (low)
+			return low;
+
+		return other;
+	}
+
+	/* 2.4 and 5 follow the configured preference. 6 GHz is a target when
+	 * that pair is missing; it is not where a 6 GHz client is sent just
+	 * because 5 GHz exists. A client already on 6 GHz may still be offered
+	 * 5 or 2.4, and leaves only when that band is actually better. */
+	if (from->band != BAND_HIGH && from->band != BAND_6 &&
+	    config.prefer != PREFER_LOW && high)
+		return high;
+	if (from->band != BAND_LOW && from->band != BAND_6 &&
+	    config.prefer == PREFER_LOW && low)
+		return low;
+	if (from->band == BAND_HIGH && low)
+		return low;
+	if (from->band == BAND_LOW && high)
+		return high;
+	if (from->band == BAND_6 && config.prefer == PREFER_LOW && low)
+		return low;
+	if (from->band == BAND_6 && high)
+		return high;
+	if (from->band == BAND_6 && low)
+		return low;
+	if (from->band != BAND_6 && six)
+		return six;
+	if (from->band != BAND_HIGH && high)
+		return high;
+	if (from->band != BAND_LOW && low)
+		return low;
+
+	return other;
+}
+
+static unsigned int blob_uint(struct blob_attr *attr)
+{
+	switch (blobmsg_type(attr)) {
+	case BLOBMSG_TYPE_INT8:
+		return blobmsg_get_u8(attr);
+	case BLOBMSG_TYPE_INT16:
+		return blobmsg_get_u16(attr);
+	case BLOBMSG_TYPE_INT32:
+		return blobmsg_get_u32(attr);
+	default:
+		return 0;
+	}
+}
+
+static struct blob_attr *blob_named(struct blob_attr *table, const char *name)
+{
+	struct blob_attr *cur;
+	int rem;
+
+	if (!table)
+		return NULL;
+
+	blobmsg_for_each_attr(cur, table, rem)
+		if (!strcmp(blobmsg_name(cur), name))
+			return cur;
+
 	return NULL;
+}
+
+static void bss_util_note(struct roam_bss *bss, unsigned int util)
+{
+	unsigned int period = config.chan_util_avg_period ? config.chan_util_avg_period : 1;
+
+	if (util > 255)
+		util = 255;
+
+	bss->chan_util_sum += util;
+	bss->chan_util_samples++;
+
+	/* The first sample of a window is not the average. Leave the previous
+	 * figure, or unknown, until chan_util_avg_period samples are in. */
+	if (bss->chan_util_samples < period)
+		return;
+
+	bss->chan_util = (int)(bss->chan_util_sum / bss->chan_util_samples);
+	bss->chan_util_sum = 0;
+	bss->chan_util_samples = 0;
+	bss->chan_util_known = true;
+}
+
+static void bss_note_airtime(struct roam_bss *bss, struct blob_attr *airtime)
+{
+	struct blob_attr *util = blob_named(airtime, "utilization");
+
+	if (!util)
+		return;
+
+	bss_util_note(bss, blob_uint(util));
+}
+
+void roam_bss_air(const struct roam_bss *bss, struct roam_air *out)
+{
+	out->util = bss->chan_util_known ? bss->chan_util : -1;
+	out->stations = bss->stations_known ? bss->stations : -1;
+}
+
+/* same band the band-preference pick would use, then the quieter / lighter BSS */
+struct roam_bss *roam_bss_steer_target(const struct roam_bss *from)
+{
+	struct roam_bss *pick = roam_bss_target(from);
+	struct roam_bss *bss, *best;
+	struct roam_air best_air, air;
+
+	if (!pick)
+		return NULL;
+
+	best = pick;
+	roam_bss_air(best, &best_air);
+
+	list_for_each_entry(bss, &roam_bss_list, list) {
+		int rank;
+
+		if (bss == best || bss == from || !roam_bss_matches(bss))
+			continue;
+		if (bss->band != pick->band || strcmp(bss->ssid, from->ssid))
+			continue;
+
+		roam_bss_air(bss, &air);
+		rank = roam_air_rank(&air) - roam_air_rank(&best_air);
+		if (rank > 0 || (rank == 0 && roam_air_fewer_stations(&best_air, &air, false))) {
+			best = bss;
+			best_air = air;
+		} else if (rank == 0 && roam_air_lighter(&best_air, &air) &&
+			   !roam_air_lighter(&air, &best_air)) {
+			best = bss;
+			best_air = air;
+		}
+	}
+
+	return best;
 }
 
 static void status_cb(struct ubus_request *req, int type, struct blob_attr *msg)
@@ -115,6 +296,7 @@ static void status_cb(struct ubus_request *req, int type, struct blob_attr *msg)
 		ST_FREQ,
 		ST_CHANNEL,
 		ST_OP_CLASS,
+		ST_AIRTIME,
 		__ST_MAX
 	};
 	static const struct blobmsg_policy policy[__ST_MAX] = {
@@ -124,6 +306,7 @@ static void status_cb(struct ubus_request *req, int type, struct blob_attr *msg)
 		[ST_FREQ] = { "freq", BLOBMSG_TYPE_INT32 },
 		[ST_CHANNEL] = { "channel", BLOBMSG_TYPE_INT32 },
 		[ST_OP_CLASS] = { "op_class", BLOBMSG_TYPE_INT32 },
+		[ST_AIRTIME] = { "airtime", BLOBMSG_TYPE_TABLE },
 	};
 	struct blob_attr *tb[__ST_MAX];
 	struct roam_bss *bss = req->priv;
@@ -144,7 +327,7 @@ static void status_cb(struct ubus_request *req, int type, struct blob_attr *msg)
 
 	if (tb[ST_FREQ]) {
 		bss->freq = blobmsg_get_u32(tb[ST_FREQ]);
-		bss->band = band_from_freq(bss->freq);
+		bss->band = roam_band_from_freq(bss->freq);
 	}
 
 	if (tb[ST_CHANNEL])
@@ -152,6 +335,9 @@ static void status_cb(struct ubus_request *req, int type, struct blob_attr *msg)
 
 	if (tb[ST_OP_CLASS])
 		bss->op_class = blobmsg_get_u32(tb[ST_OP_CLASS]);
+
+	if (tb[ST_AIRTIME])
+		bss_note_airtime(bss, tb[ST_AIRTIME]);
 }
 
 static bool client_ext_capa_btm(struct blob_attr *client)
@@ -185,10 +371,76 @@ static bool client_rrm_beacon(struct blob_attr *client)
 	if (!list || !blobmsg_data_len(list))
 		return false;
 
-	return !!(blobmsg_get_u32(blobmsg_data(list)) & 0x70);
+	/* beacon_req_send() requests active measurements (mode 1). */
+	return !!(blobmsg_get_u32(blobmsg_data(list)) & 0x20);
 }
 
-static void client_update(struct roam_bss *bss, struct blob_attr *client, const char *mac,
+static uint64_t blob_u64(struct blob_attr *attr)
+{
+	if (!attr)
+		return 0;
+
+	switch (blobmsg_type(attr)) {
+	case BLOBMSG_TYPE_INT8:
+		return blobmsg_get_u8(attr);
+	case BLOBMSG_TYPE_INT16:
+		return blobmsg_get_u16(attr);
+	case BLOBMSG_TYPE_INT32:
+		return blobmsg_get_u32(attr);
+	case BLOBMSG_TYPE_INT64:
+		return blobmsg_get_u64(attr);
+	default:
+		return 0;
+	}
+}
+
+/* Throughput in kbit/s from the increase of hostapd bytes.rx. rate.rx is the
+ * PHY bitrate and stays high while the client is idle, so it is not used. */
+static void client_traffic(struct roam_sta *sta, struct blob_attr *client)
+{
+	struct blob_attr *bytes, *rx;
+	uint64_t now_bytes, delta, dt, kbit;
+
+	bytes = blob_named(client, "bytes");
+	if (!bytes || blobmsg_type(bytes) != BLOBMSG_TYPE_TABLE)
+		return;
+
+	rx = blob_named(bytes, "rx");
+	if (!rx)
+		return;
+
+	now_bytes = blob_u64(rx);
+
+	if (!sta->rx_bytes_known || now_bytes < sta->rx_bytes || !sta->rx_bytes_at) {
+		sta->rx_bytes = now_bytes;
+		sta->rx_bytes_at = roam_now ? roam_now : 1;
+		sta->rx_bytes_known = true;
+		sta->rx_rate_known = false;
+		return;
+	}
+
+	dt = roam_now - sta->rx_bytes_at;
+	/* A very short gap turns a few packets into a huge rate. Keep the
+	 * baseline so the next poll covers the whole interval. */
+	if (dt < 500)
+		return;
+
+	delta = now_bytes - sta->rx_bytes;
+	if (delta > UINT64_MAX / 8)
+		kbit = UINT32_MAX;
+	else
+		kbit = delta * 8 / dt;
+
+	if (kbit > UINT32_MAX)
+		kbit = UINT32_MAX;
+
+	sta->rx_rate_kbit = (uint32_t)kbit;
+	sta->rx_rate_known = true;
+	sta->rx_bytes = now_bytes;
+	sta->rx_bytes_at = roam_now;
+}
+
+static bool client_update(struct roam_bss *bss, struct blob_attr *client, const char *mac,
 			  uint32_t round)
 {
 	enum {
@@ -208,16 +460,16 @@ static void client_update(struct roam_bss *bss, struct blob_attr *client, const 
 	int signal = ROAMD_NO_SIGNAL;
 
 	if (!ea)
-		return;
+		return false;
 
 	blobmsg_parse(policy, __CL_MAX, tb, blobmsg_data(client), blobmsg_data_len(client));
 
 	if (!tb[CL_ASSOC] || !blobmsg_get_u8(tb[CL_ASSOC]))
-		return;
+		return false;
 
 	sta = roam_sta_get((uint8_t *)ea->ether_addr_octet, true);
 	if (!sta)
-		return;
+		return false;
 
 	if (tb[CL_SIGNAL])
 		signal = (int32_t)blobmsg_get_u32(tb[CL_SIGNAL]);
@@ -226,8 +478,11 @@ static void client_update(struct roam_bss *bss, struct blob_attr *client, const 
 	sta->btm = client_ext_capa_btm(client);
 	sta->rrm = client_rrm_beacon(client);
 	sta->band[bss->band].ht = tb[CL_HT] && blobmsg_get_u8(tb[CL_HT]);
+	client_traffic(sta, client);
 
 	roam_sta_set_connected(sta, bss, signal);
+
+	return true;
 }
 
 static void clients_cb(struct ubus_request *req, int type, struct blob_attr *msg)
@@ -237,6 +492,7 @@ static void clients_cb(struct ubus_request *req, int type, struct blob_attr *msg
 	struct roam_bss *bss = req->priv;
 	struct blob_attr *list = NULL, *cur;
 	struct roam_sta *sta;
+	unsigned int stations = 0;
 	int rem;
 
 	blobmsg_parse(&policy, 1, &list, blob_data(msg), blob_len(msg));
@@ -245,8 +501,14 @@ static void clients_cb(struct ubus_request *req, int type, struct blob_attr *msg
 
 	round++;
 	blobmsg_for_each_attr(cur, list, rem)
-		client_update(bss, cur, blobmsg_name(cur), round);
+		if (client_update(bss, cur, blobmsg_name(cur), round))
+			stations++;
 
+	bss->stations = (int)stations;
+	bss->stations_known = true;
+
+	/* hostapd does not always report a client that left (reassoc to another
+	 * node, inactivity), so drop whoever this BSS no longer lists */
 	avl_for_each_element(&roam_sta_tree, sta, avl) {
 		if (sta->bss == bss && sta->polled != round)
 			roam_sta_disconnected(sta);
@@ -368,9 +630,14 @@ static void sta_query_free(struct sta_query *q)
 	free(q);
 }
 
+static void security_query_done(const struct sta_query *q, const char *security);
+
 static void sta_query_expired(struct uloop_timeout *t)
 {
-	sta_query_free(container_of(t, struct sta_query, timeout));
+	struct sta_query *q = container_of(t, struct sta_query, timeout);
+
+	security_query_done(q, NULL);
+	sta_query_free(q);
 }
 
 static const char *sta_reply_security(const char *reply)
@@ -386,24 +653,44 @@ static const char *sta_reply_security(const char *reply)
 	return akm_security(atoi(wpa + 5), (o1 << 16) | (o2 << 8) | o3, suite);
 }
 
+static void security_query_done(const struct sta_query *q, const char *security)
+{
+	struct roam_sta *sta = roam_sta_get(q->addr, false);
+
+	if (!sta || sta->connected_since != q->since || sta->security_wait != q->since)
+		return;
+
+	sta->security_pending = false;
+	sta->security_wait = 0;
+
+	if (security) {
+		sta->security = security;
+		sta->security_since = q->since;
+		return;
+	}
+
+	/* A missed socket, a timeout or an unparsed reply must be asked again. */
+	sta->security = NULL;
+	sta->security_since = 0;
+}
+
 static void sta_query_reply(struct uloop_fd *fd, unsigned int events)
 {
 	struct sta_query *q = container_of(fd, struct sta_query, fd);
 	char reply[4096];
 	ssize_t got = recv(fd->fd, reply, sizeof(reply) - 1, 0);
-	struct roam_sta *sta;
 
 	if (got > 0) {
 		reply[got] = 0;
-		sta = roam_sta_get(q->addr, false);
-		if (sta && sta->security_since == q->since)
-			sta->security = sta_reply_security(reply);
+		security_query_done(q, sta_reply_security(reply));
+	} else {
+		security_query_done(q, NULL);
 	}
 
 	sta_query_free(q);
 }
 
-void roam_bss_sta_security_query(const struct roam_bss *bss, const uint8_t *addr, uint64_t since)
+bool roam_bss_sta_security_query(const struct roam_bss *bss, const uint8_t *addr, uint64_t since)
 {
 	static unsigned int seq;
 	struct sockaddr_un dest = { .sun_family = AF_UNIX };
@@ -413,16 +700,16 @@ void roam_bss_sta_security_query(const struct roam_bss *bss, const uint8_t *addr
 	int len;
 
 	if (stat(HOSTAPD_CTRL_DIR, &dir))
-		return;
+		return false;
 
 	q = calloc(1, sizeof(*q));
 	if (!q)
-		return;
+		return false;
 
 	q->fd.fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (q->fd.fd < 0) {
 		free(q);
-		return;
+		return false;
 	}
 
 	q->fd.cb = sta_query_reply;
@@ -445,11 +732,13 @@ void roam_bss_sta_security_query(const struct roam_bss *bss, const uint8_t *addr
 		close(q->fd.fd);
 		unlink(q->local.sun_path);
 		free(q);
-		return;
+		return false;
 	}
 
 	uloop_fd_add(&q->fd, ULOOP_READ);
 	uloop_timeout_set(&q->timeout, HOSTAPD_CTRL_TIMEOUT);
+
+	return true;
 }
 
 static void bss_enable_management(struct roam_bss *bss);
@@ -590,13 +879,29 @@ static int handle_sta_event(struct roam_bss *bss, const char *method, struct blo
 	roam_sta_event(bss, (uint8_t *)ea->ether_addr_octet, signal);
 
 	sta = roam_sta_get((uint8_t *)ea->ether_addr_octet, false);
-	if (!sta || roam_policy_allow(sta, bss, ev))
+	if (!sta)
 		return 0;
 
-	roam_log(ROAM_L_DEBUG, "roamd: %s %s on %s GHz (%s) rejected",
-		 method, sta->mac, roam_band_name(bss->band), bss->ifname);
+	if (ev == EVENT_PROBE)
+		roam_sta_arm_probe(sta);
 
-	return 17;
+	if (!roam_policy_allow(sta, bss, ev)) {
+		roam_log(ROAM_L_DEBUG, "roamd: %s %s on %s GHz (%s) rejected",
+			 method, sta->mac, roam_band_name(bss->band), bss->ifname);
+		return 17;
+	}
+
+	/* hostapd sends the probe response when this returns 0, and only waits
+	 * 100 ms, so a longer hold is "do not answer this probe". The client
+	 * retries; the next probe after the delay is answered. Auth and assoc
+	 * are never held. */
+	if (ev == EVENT_PROBE && roam_policy_delay_probe(sta)) {
+		roam_log(ROAM_L_DEBUG, "roamd: holding probe response for %s on %s",
+			 sta->mac, bss->ifname);
+		return 17;
+	}
+
+	return 0;
 }
 
 static int handle_beacon_report(struct blob_attr *msg)
@@ -651,6 +956,8 @@ static int handle_beacon_report(struct blob_attr *msg)
 	sta->beacon_req_silent = 0;
 	roam_sta_measured(sta, (uint8_t *)bssid->ether_addr_octet, signal);
 
+	/* band data stays AP-side for the client's own band; the controller
+	 * reads the client-side value from the measurements */
 	if (!target || (sta->bss && target->band == sta->bss->band)) {
 		roam_log(ROAM_L_DEBUG, "roamd: beacon report %s for %s signal %d (rcpi %u)",
 			 sta->mac, blobmsg_get_string(tb[BR_BSSID]), signal, rcpi);

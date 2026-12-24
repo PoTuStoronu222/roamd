@@ -26,8 +26,14 @@ static uint8_t band_of(struct uci_context *ctx, struct uci_section *s)
 	const char *hwmode = uci_lookup_option_string(ctx, s, "hwmode");
 	const char *channel = uci_lookup_option_string(ctx, s, "channel");
 
-	if (band)
-		return band[0] == '2' ? MESH_BAND_24 : MESH_BAND_5;
+	if (band) {
+		if (band[0] == '2')
+			return MESH_BAND_24;
+		if (band[0] == '6')
+			return MESH_BAND_6;
+
+		return MESH_BAND_5;
+	}
 
 	if (hwmode)
 		return strstr(hwmode, "g") && !strstr(hwmode, "a") ? MESH_BAND_24 : MESH_BAND_5;
@@ -289,12 +295,20 @@ static void nets_digest(void)
 
 	for (i = 0; i < nets_n; i++) {
 		const struct mesh_network *n = &nets[i];
-		char line[MESH_SSID_MAX + MESH_KEY_MAX + 48];
+		char line[MESH_SSID_MAX + MESH_KEY_MAX + 2 * MESH_ENC_MAX + 64];
 		const char *p;
 		int len;
 
 		len = snprintf(line, sizeof(line), "%s|%s|%s|%u|%u|%u|%u|%u", n->ssid, n->encryption,
 			       n->key, n->bands, n->roaming, n->hidden, n->isolate, n->vid);
+		if (len < 0 || (size_t)len >= sizeof(line))
+			continue;
+		if (n->bands & MESH_BAND_6) {
+			int added = snprintf(line + len, sizeof(line) - len, "|%s", n->encryption_6);
+			if (added < 0 || (size_t)added >= sizeof(line) - len)
+				continue;
+			len += added;
+		}
 		for (p = line; p < line + len; p++) {
 			hash ^= (uint8_t)*p;
 			hash *= 16777619u;
@@ -344,8 +358,12 @@ unsigned int mesh_networks_collect(void)
 		if (!n)
 			continue;
 
-		if (!n->encryption[0])
+		if (mesh_radio_band(u.ctx, u.pkg, device) == MESH_BAND_6) {
+			if (!n->encryption_6[0])
+				snprintf(n->encryption_6, sizeof(n->encryption_6), "%s", enc && !strcmp(enc, "sae-mixed") ? "sae" : enc ? enc : "none");
+		} else if (!n->encryption[0]) {
 			snprintf(n->encryption, sizeof(n->encryption), "%s", enc ? enc : "none");
+		}
 		if (!n->key[0] && key)
 			snprintf(n->key, sizeof(n->key), "%s", key);
 		if (!n->network[0])
@@ -362,6 +380,8 @@ unsigned int mesh_networks_collect(void)
 	uci_session_close(&u);
 
 	for (i = 0; i < nets_n; i++) {
+		if (!nets[i].encryption[0])
+			snprintf(nets[i].encryption, sizeof(nets[i].encryption), "%s", nets[i].encryption_6);
 		net_flags(nets[i].ssid, &nets[i].roaming, &nets[i].vid);
 		nets[i].segment = strcmp(nets[i].network, "lan") != 0;
 	}
@@ -403,6 +423,8 @@ void mesh_networks_dump(struct blob_buf *b, const char *name)
 		blobmsg_add_string(b, "id", n->id);
 		blobmsg_add_string(b, "ssid", n->ssid);
 		blobmsg_add_string(b, "encryption", n->encryption);
+		if (n->encryption_6[0])
+			blobmsg_add_string(b, "encryption_6", n->encryption_6);
 		blobmsg_add_string(b, "key", n->key);
 		blobmsg_add_string(b, "network", n->network);
 		blobmsg_add_u32(b, "bands", n->bands);
@@ -418,7 +440,7 @@ void mesh_networks_dump(struct blob_buf *b, const char *name)
 }
 
 enum {
-	NET_ID, NET_SSID, NET_ENC, NET_KEY, NET_NETWORK,
+	NET_ID, NET_SSID, NET_ENC, NET_ENC_6, NET_KEY, NET_NETWORK,
 	NET_BANDS, NET_ROAMING, NET_HIDDEN, NET_ISOLATE, NET_SEGMENT, NET_VID, __NET_MAX
 };
 
@@ -426,6 +448,7 @@ static const struct blobmsg_policy net_policy[__NET_MAX] = {
 	[NET_ID] = { .name = "id", .type = BLOBMSG_TYPE_STRING },
 	[NET_SSID] = { .name = "ssid", .type = BLOBMSG_TYPE_STRING },
 	[NET_ENC] = { .name = "encryption", .type = BLOBMSG_TYPE_STRING },
+	[NET_ENC_6] = { .name = "encryption_6", .type = BLOBMSG_TYPE_STRING },
 	[NET_KEY] = { .name = "key", .type = BLOBMSG_TYPE_STRING },
 	[NET_NETWORK] = { .name = "network", .type = BLOBMSG_TYPE_STRING },
 	[NET_BANDS] = { .name = "bands", .type = BLOBMSG_TYPE_INT32 },
@@ -461,6 +484,8 @@ static unsigned int nets_parse(struct blob_attr *networks)
 			 tb[NET_ID] ? blobmsg_get_string(tb[NET_ID]) : "");
 		snprintf(n->encryption, sizeof(n->encryption), "%s",
 			 tb[NET_ENC] ? blobmsg_get_string(tb[NET_ENC]) : "none");
+		if (tb[NET_ENC_6])
+			snprintf(n->encryption_6, sizeof(n->encryption_6), "%s", blobmsg_get_string(tb[NET_ENC_6]));
 		snprintf(n->key, sizeof(n->key), "%s", tb[NET_KEY] ? blobmsg_get_string(tb[NET_KEY]) : "");
 		snprintf(n->network, sizeof(n->network), "%s",
 			 tb[NET_NETWORK] ? blobmsg_get_string(tb[NET_NETWORK]) : "lan");
@@ -548,6 +573,21 @@ static void iface_name(char *out, size_t len, const struct mesh_network *n, cons
 	snprintf(out, len, NET_SECTION "%.4s_%.11s", n->id, radio);
 }
 
+static const char *net_band_encryption(const struct mesh_network *n, uint8_t band)
+{
+	const char *enc;
+
+	if (band != MESH_BAND_6)
+		return n->encryption;
+	enc = n->encryption_6[0] ? n->encryption_6 : n->encryption;
+	if (!strcmp(enc, "sae-mixed"))
+		return "sae";
+	if (!strcmp(enc, "sae") || !strcmp(enc, "owe") || !strcmp(enc, "wpa3") ||
+	    !strcmp(enc, "wpa3-192"))
+		return enc;
+	return NULL;
+}
+
 static bool iface_wanted(const char *name, const struct net_radio *radios, unsigned int nradios)
 {
 	unsigned int i, r;
@@ -562,7 +602,7 @@ static bool iface_wanted(const char *name, const struct net_radio *radios, unsig
 		for (r = 0; r < nradios; r++) {
 			char want[40];
 
-			if (!(nets[i].bands & radios[r].band))
+			if (!(nets[i].bands & radios[r].band) || !net_band_encryption(&nets[i], radios[r].band))
 				continue;
 
 			iface_name(want, sizeof(want), &nets[i], radios[r].name);
@@ -619,8 +659,9 @@ bool mesh_networks_apply(struct blob_attr *networks)
 
 		for (r = 0; r < nradios; r++) {
 			char name[40];
+			const char *enc = net_band_encryption(n, radios[r].band);
 
-			if (!(n->bands & radios[r].band))
+			if (!(n->bands & radios[r].band) || !enc)
 				continue;
 
 			iface_name(name, sizeof(name), n, radios[r].name);
@@ -638,7 +679,9 @@ bool mesh_networks_apply(struct blob_attr *networks)
 			uci_session_set(&u, name, "mode", "ap");
 			uci_session_set(&u, name, "network", netname);
 			uci_session_set(&u, name, "ssid", n->ssid);
-			uci_session_set(&u, name, "encryption", n->encryption);
+			uci_session_set(&u, name, "encryption", enc);
+			if (radios[r].band == MESH_BAND_6)
+				uci_session_set(&u, name, "ieee80211w", "2");
 			uci_session_set(&u, name, "hidden", n->hidden ? "1" : "0");
 			uci_session_set(&u, name, "isolate", n->isolate ? "1" : "0");
 			uci_session_set(&u, name, "disabled", "0");

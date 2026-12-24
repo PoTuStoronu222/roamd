@@ -42,19 +42,22 @@
 enum roam_band {
 	BAND_LOW,
 	BAND_HIGH,
+	BAND_6,
 	BAND_MAX
 };
 
 enum roam_prefer {
 	PREFER_NONE,
 	PREFER_LOW,
-	PREFER_HIGH
+	PREFER_HIGH,
+	PREFER_6
 };
 
 enum roam_lock {
 	LOCK_NONE,
 	LOCK_LOW,
-	LOCK_HIGH
+	LOCK_HIGH,
+	LOCK_6
 };
 
 enum roam_admit {
@@ -104,6 +107,27 @@ struct roam_config {
 	uint32_t steer_retries;
 	uint32_t beacon_req_interval;
 	int log_level;
+
+	/* Mbit/s. A client whose measured receive throughput is above this is not
+	 * steered. The figure is the increase of hostapd bytes.rx, not the PHY
+	 * bitrate. 0 disables the check. */
+	int bandwidth_threshold;
+	bool use_station_count;
+	int max_station_diff;
+	uint32_t load_balancing_threshold;
+	int chan_util_val;
+	int max_chan_util_val;
+	uint32_t chan_util_avg_period;
+	/* percent of airtime. 0 disables. This chooses a target; it does not kick. */
+	uint32_t load_kick_threshold;
+	uint32_t load_kick_min_clients;
+	uint32_t initial_connect_delay;
+};
+
+/* channel utilization (0..255, -1 unknown) and associated-station count (-1 unknown) */
+struct roam_air {
+	int util;
+	int stations;
 };
 
 struct roam_bss {
@@ -132,8 +156,16 @@ struct roam_bss {
 
 	struct ubus_request query[__BSS_QUERY_MAX];
 	uint8_t query_pending;
+
+	int chan_util;
+	bool chan_util_known;
+	unsigned int chan_util_sum;
+	unsigned int chan_util_samples;
+	int stations;
+	bool stations_known;
 };
 
+/* a client's own measurement of a BSS from a beacon report */
 struct roam_meas {
 	uint8_t bssid[6];
 	int signal;
@@ -157,8 +189,18 @@ struct roam_sta {
 	struct roam_sta_band band[BAND_MAX];
 	struct roam_bss *bss;
 
+	uint64_t created;
 	uint64_t connected_since;
+	uint64_t probe_from;
+	uint64_t probe_last;
+	uint32_t rx_rate_kbit;
+	bool rx_rate_known;
+	uint64_t rx_bytes;
+	uint64_t rx_bytes_at;
+	bool rx_bytes_known;
 	uint64_t security_since;
+	uint64_t security_wait;
+	bool security_pending;
 	const char *security;
 	uint64_t left_at;
 	uint8_t left_band;
@@ -189,6 +231,8 @@ extern uint64_t roam_now;
 void roam_time_update(void);
 const char *roam_band_name(enum roam_band band);
 uint8_t roam_band_bit(enum roam_band band);
+enum roam_band roam_band_from_freq(int freq);
+const char *roam_signal_field(enum roam_band band, bool age);
 
 void roam_device_setup(void);
 enum roam_lock roam_device_lock(const uint8_t *addr);
@@ -232,17 +276,20 @@ void roam_bss_init(void);
 void roam_bss_free_all(void);
 struct roam_bss *roam_bss_by_bssid(const uint8_t *bssid);
 struct roam_bss *roam_bss_target(const struct roam_bss *from);
+struct roam_bss *roam_bss_steer_target(const struct roam_bss *from);
+void roam_bss_air(const struct roam_bss *bss, struct roam_air *out);
 bool roam_bss_matches(const struct roam_bss *bss);
 void roam_bss_recheck(void);
 void roam_neighbors_resync(void);
 int roam_bss_invoke(struct roam_bss *bss, const char *method, struct blob_buf *buf);
-void roam_bss_sta_security_query(const struct roam_bss *bss, const uint8_t *addr, uint64_t since);
+bool roam_bss_sta_security_query(const struct roam_bss *bss, const uint8_t *addr, uint64_t since);
 
 void roam_sta_setup(void);
 struct roam_sta *roam_sta_get(const uint8_t *addr, bool create);
 void roam_sta_expire(void);
 void roam_sta_drop_bss(struct roam_bss *bss);
 void roam_sta_event(struct roam_bss *bss, const uint8_t *addr, int signal);
+void roam_sta_arm_probe(struct roam_sta *sta);
 void roam_sta_set_connected(struct roam_sta *sta, struct roam_bss *bss, int signal);
 void roam_sta_disconnected(struct roam_sta *sta);
 void roam_sta_reset(struct roam_sta *sta);
@@ -254,6 +301,13 @@ bool roam_policy_allow(struct roam_sta *sta, struct roam_bss *bss, enum roam_eve
 void roam_policy_kick(struct roam_sta *sta, struct roam_bss *from);
 void roam_policy_run(struct roam_bss *bss);
 bool roam_policy_can_steer(const struct roam_sta *sta);
+bool roam_policy_rate_busy(uint32_t rx_kbit, bool known);
+bool roam_policy_delay_probe(const struct roam_sta *sta);
+bool roam_air_busy(const struct roam_air *air);
+int roam_air_rank(const struct roam_air *air);
+bool roam_air_fewer_stations(const struct roam_air *cur, const struct roam_air *neu,
+			     bool on_cur);
+bool roam_air_lighter(const struct roam_air *cur, const struct roam_air *neu);
 
 void roam_ubus_object_init(void);
 void roam_ubus_call_local(const char *method, struct blob_attr *msg);

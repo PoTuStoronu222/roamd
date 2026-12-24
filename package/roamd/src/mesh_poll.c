@@ -33,8 +33,10 @@ struct poll_sta {
 	char ssid[MESH_SSID_MAX];
 	int signal;
 	uint32_t connected;
+	uint32_t rx_kbit;
 	uint8_t band;
 	bool client;
+	bool rx_known;
 	struct poll_meas meas[ROAMD_MEAS_MAX];
 	unsigned int n_meas;
 };
@@ -44,6 +46,10 @@ struct poll_ap {
 	char ssid[MESH_SSID_MAX];
 	char band[4];
 	char nr[POLL_NR_MAX];
+	int util;
+	int stations;
+	bool util_known;
+	bool stations_known;
 };
 
 struct poll_node {
@@ -232,6 +238,10 @@ static void sta_collect(struct poll_node *n, struct blob_attr *list, bool client
 		s->connected = client ? attr_u32(cur, "connected") : 0;
 		s->band = mesh_band_bit(attr_str(cur, "band"));
 		s->client = client;
+		if (client && attr_field(cur, "rx_rate", BLOBMSG_TYPE_INT32)) {
+			s->rx_kbit = attr_u32(cur, "rx_rate");
+			s->rx_known = true;
+		}
 
 		if (client)
 			meas_collect(s, attr_field(cur, "measured", BLOBMSG_TYPE_ARRAY));
@@ -268,6 +278,14 @@ static void ap_collect(struct poll_node *n, struct blob_attr *list)
 		nr = attr_str(cur, "nr");
 		if (nr)
 			snprintf(a->nr, sizeof(a->nr), "%s", nr);
+		if (attr_field(cur, "utilization", BLOBMSG_TYPE_INT32)) {
+			a->util = (int)attr_u32(cur, "utilization");
+			a->util_known = true;
+		}
+		if (attr_field(cur, "stations", BLOBMSG_TYPE_INT32)) {
+			a->stations = (int)attr_u32(cur, "stations");
+			a->stations_known = true;
+		}
 	}
 }
 
@@ -924,16 +942,84 @@ static const struct poll_node *bss_owner(const char *bssid, const char *ssid, ui
 	return NULL;
 }
 
+static void node_air(const struct poll_node *n, const char *ssid, uint8_t band,
+		     struct roam_air *out)
+{
+	unsigned int i;
+
+	out->util = -1;
+	out->stations = -1;
+
+	if (!n || !ssid)
+		return;
+
+	for (i = 0; i < n->n_ap; i++) {
+		const struct poll_ap *a = &n->ap[i];
+
+		if (strcmp(a->ssid, ssid) || mesh_band_bit(a->band) != band)
+			continue;
+
+		if (a->util_known)
+			out->util = a->util;
+		if (a->stations_known)
+			out->stations = a->stations;
+
+		return;
+	}
+}
+
+/* signals are close when they differ by less than node_rssi_diff */
+static bool place_better(int sig, const struct roam_air *air,
+			 int sig_new, const struct roam_air *air_new)
+{
+	int gain = sig_new - sig;
+	int rank = roam_air_rank(air_new) - roam_air_rank(air);
+
+	if (gain >= config.node_rssi_diff) {
+		if (roam_air_busy(air_new) && !roam_air_busy(air) &&
+		    gain < config.rssi_diff)
+			return false;
+
+		return true;
+	}
+
+	if (gain <= -config.node_rssi_diff)
+		return false;
+
+	if (rank > 0)
+		return true;
+	if (rank < 0)
+		return false;
+	if (roam_air_lighter(air, air_new) && !roam_air_lighter(air_new, air))
+		return true;
+	if (roam_air_lighter(air_new, air) && !roam_air_lighter(air, air_new))
+		return false;
+	if (roam_air_fewer_stations(air, air_new, false))
+		return true;
+	if (roam_air_fewer_stations(air_new, air, false))
+		return false;
+
+	return gain > 0;
+}
+
+/*
+ * Best other device by the client's own beacon reports. Needs the client's
+ * measurement of its current BSS as well, so both sides are seen the same way.
+ * Channel utilization and station count break a close call and can refuse a
+ * busier target.
+ */
 static const struct poll_node *best_measured(const struct poll_sta *c, const struct poll_node *home,
 					     int *best_signal, int *home_signal)
 {
 	const struct poll_node *best = NULL;
+	struct roam_air best_air = { .util = -1, .stations = -1 };
 	enum roam_band rb = mesh_band_from_bit(c->band);
 	bool have_home = false;
 	unsigned int i;
 
 	for (i = 0; i < c->n_meas; i++) {
 		const struct poll_node *n = bss_owner(c->meas[i].bssid, c->ssid, c->band);
+		struct roam_air air;
 		int signal = c->meas[i].signal;
 
 		if (!n)
@@ -949,70 +1035,208 @@ static const struct poll_node *best_measured(const struct poll_sta *c, const str
 		if (!n->online || roam_admit(c->addr, n->id, rb) != ADMIT_OK)
 			continue;
 
-		if (!best || signal > *best_signal) {
+		node_air(n, c->ssid, c->band, &air);
+		if (!best || place_better(*best_signal, &best_air, signal, &air)) {
 			best = n;
 			*best_signal = signal;
+			best_air = air;
 		}
 	}
 
 	return have_home ? best : NULL;
 }
 
-static const struct poll_node *best_heard(unsigned int from, unsigned int to,
-					  const struct poll_sta *c, const struct poll_node *home,
-					  int *best_signal, int *home_signal)
+/* The node stops accepting mesh_steer after steer_retries. Remember that here
+ * too, or every poll logs "moving" and sends another call while the client
+ * stays put. A new association clears the count. */
+#define STEER_TRACK_MAX	64
+
+struct steer_track {
+	uint8_t addr[6];
+	char home[MESH_ID_MAX];
+	uint32_t connected;
+	uint32_t tries;
+	uint8_t band;
+	unsigned int gen;
+	bool used;
+	bool quiet;
+};
+
+static struct steer_track steer_tracks[STEER_TRACK_MAX];
+
+static struct steer_track *steer_track_get(const uint8_t *addr, bool create)
 {
-	const struct poll_node *best = NULL;
-	enum roam_band rb = mesh_band_from_bit(c->band);
-	unsigned int k;
+	struct steer_track *free_slot = NULL, *oldest = NULL;
+	unsigned int i;
 
-	for (k = from; k < to; k++) {
-		const struct poll_sta *s = ref_sta(&refs[k]);
-		const struct poll_node *n = &nodes[refs[k].node];
+	for (i = 0; i < STEER_TRACK_MAX; i++) {
+		struct steer_track *t = &steer_tracks[i];
 
-		if (s->band != c->band || !n->online || !node_has_net(n, c->ssid, c->band) ||
-		    roam_admit(c->addr, n->id, rb) != ADMIT_OK)
-			continue;
+		if (t->used && !memcmp(t->addr, addr, 6))
+			return t;
 
-		if (!best || s->signal > *best_signal) {
-			best = n;
-			*best_signal = s->signal;
-		}
+		if (!t->used && !free_slot)
+			free_slot = t;
 
-		if (n == home)
-			*home_signal = s->signal;
+		if (t->used && (!oldest || t->gen < oldest->gen))
+			oldest = t;
 	}
 
-	return best == home ? NULL : best;
+	if (!create)
+		return NULL;
+
+	if (!free_slot)
+		free_slot = oldest;
+
+	memset(free_slot, 0, sizeof(*free_slot));
+	memcpy(free_slot->addr, addr, 6);
+	free_slot->used = true;
+
+	return free_slot;
+}
+
+static bool steer_same_stay(const struct steer_track *t, const struct poll_sta *c,
+			    const char *home)
+{
+	if (!t->tries)
+		return false;
+
+	if (t->band != c->band || strcmp(t->home, home))
+		return false;
+
+	/* connected_time went backwards: the client associated again */
+	if (c->connected && t->connected && c->connected < t->connected)
+		return false;
+
+	return true;
+}
+
+static bool steer_give_up(const struct poll_sta *c, const char *home)
+{
+	struct steer_track *t = steer_track_get(c->addr, false);
+
+	if (!t || !steer_same_stay(t, c, home))
+		return false;
+
+	if (t->tries < config.steer_retries)
+		return false;
+
+	if (!t->quiet) {
+		t->quiet = true;
+		roam_log(ROAM_L_DEBUG,
+			 "mesh: %s stayed after %u move(s) on %s, not asking again until it reconnects",
+			 c->mac, t->tries, home);
+	}
+
+	return true;
+}
+
+static bool steer_note_attempt(const struct poll_sta *c, const char *home)
+{
+	struct steer_track *t = steer_track_get(c->addr, true);
+
+	if (!t)
+		return false;
+
+	if (!steer_same_stay(t, c, home)) {
+		t->tries = 0;
+		t->quiet = false;
+	}
+
+	/* one poll can see the same client on more than one node */
+	if (t->gen == poll_gen && t->tries)
+		return false;
+
+	t->band = c->band;
+	t->connected = c->connected;
+	snprintf(t->home, sizeof(t->home), "%s", home);
+	t->gen = poll_gen;
+	t->tries++;
+
+	return true;
 }
 
 static void steer_client(unsigned int from, unsigned int to, unsigned int client)
 {
 	const struct poll_sta *c = ref_sta(&refs[client]);
 	const char *mac = c->mac, *ssid = c->ssid;
-	unsigned int home = refs[client].node;
+	unsigned int home = refs[client].node, k;
 	uint8_t band = c->band;
 	enum roam_band rb = mesh_band_from_bit(band);
-	const struct poll_node *best;
-	int best_signal = 0, home_signal = 0;
-	const char *source = "measured by the client";
+	const struct poll_node *best = NULL;
+	struct roam_air best_air = { .util = -1, .stations = -1 };
+	struct roam_air home_air, cand_air;
+	int best_signal = 0, home_signal = 0, gain;
+	const char *source = "heard";
+	bool signal_move;
 	char args[1024], list[768];
 
 	if (!net_roaming(ssid))
 		return;
 
 	best = best_measured(c, &nodes[home], &best_signal, &home_signal);
-	if (!best) {
-		source = "heard";
-		best_signal = home_signal = 0;
-		best = best_heard(from, to, c, &nodes[home], &best_signal, &home_signal);
+	if (best) {
+		source = "measured by the client";
+		goto decide;
+	}
+
+	for (k = from; k < to; k++) {
+		const struct poll_sta *s = ref_sta(&refs[k]);
+		const struct poll_node *n = &nodes[refs[k].node];
+
+		if (s->band != band || !n->online || !node_has_net(n, ssid, band) ||
+		    roam_admit(c->addr, n->id, rb) != ADMIT_OK)
+			continue;
+
+		if (refs[k].node == home) {
+			home_signal = s->signal;
+			continue;
+		}
+
+		node_air(n, ssid, band, &cand_air);
+		if (!best || place_better(best_signal, &best_air, s->signal, &cand_air)) {
+			best = n;
+			best_signal = s->signal;
+			best_air = cand_air;
+		}
 	}
 
 	if (!best)
 		return;
 
-	if (roam_admit(c->addr, nodes[home].id, rb) == ADMIT_OK &&
-	    best_signal - home_signal < config.node_rssi_diff)
+decide:
+	node_air(&nodes[home], ssid, band, &home_air);
+	node_air(best, ssid, band, &best_air);
+	gain = best_signal - home_signal;
+
+	signal_move = gain >= config.node_rssi_diff &&
+		      !(roam_air_busy(&best_air) && !roam_air_busy(&home_air) &&
+			gain < config.rssi_diff);
+
+	if (roam_admit(c->addr, nodes[home].id, rb) == ADMIT_OK && !signal_move) {
+		bool quieter = roam_air_busy(&home_air) && !roam_air_busy(&best_air) &&
+			       best_signal >= config.rssi_low &&
+			       (home_signal == ROAMD_NO_SIGNAL ||
+				best_signal + config.rssi_diff >= home_signal);
+		bool lighter = roam_air_lighter(&home_air, &best_air) &&
+			       !roam_air_busy(&best_air) &&
+			       best_signal >= config.rssi_low &&
+			       (home_signal == ROAMD_NO_SIGNAL || best_signal >= home_signal);
+
+		if (!quieter && !lighter)
+			return;
+
+		source = "less loaded";
+	}
+
+	if (roam_policy_rate_busy(c->rx_kbit, c->rx_known)) {
+		roam_log(ROAM_L_DEBUG,
+			 "mesh: %s receives %u Mbit/s on %s, not moving",
+			 mac, c->rx_kbit / 1000, nodes[home].id);
+		return;
+	}
+
+	if (steer_give_up(c, nodes[home].id))
 		return;
 
 	list[0] = 0;
@@ -1024,6 +1248,9 @@ static void steer_client(unsigned int from, unsigned int to, unsigned int client
 			 mac, best->id, list);
 	else
 		snprintf(args, sizeof(args), "{\"mac\":\"%s\",\"id\":\"%s\"}", mac, best->id);
+
+	if (!steer_note_attempt(c, nodes[home].id))
+		return;
 
 	roam_log(ROAM_L_INFO,
 		 "mesh: %s is better on %s (%s GHz, %d dBm) than on %s (%d dBm), %s, moving",

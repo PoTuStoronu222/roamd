@@ -1,3 +1,30 @@
+# roamd 1.4.3-r1
+
+## Изменения
+
+- Выделен отдельный диапазон 6 ГГц для наблюдений, политики, привязки, профилей и карты Mesh. Для 6 ГГц применяется WPA3-SAE/PMF, а WPA2 не переносится в этот диапазон.
+- Активные Beacon Request отправляются только клиентам, объявившим поддержку активных измерений.
+- Выбор точки учитывает фактическую скорость приёма, загрузку канала и число станций; добавлено отслеживание повторных запросов перехода.
+- При сбое запроса параметров безопасности клиента hostapd повторяет опрос вместо сохранения неопределённого результата до переподключения.
+- Добавлены панель и интерактивная карта Mesh, фактический трафик, состояние контроллера, подписи клиентов и единые стили LuCI.
+- Добавлен подбор порогов по журналу с предварительным просмотром и отдельным применением.
+- Замена wpad требует предварительно загруженных пакетов и точной версии для отката; проверка APK-подписей остаётся включённой.
+- Сохранены собственные подписанные фиды, архитектуры OpenWrt 23.05/24.10/25.12, TLS IP SAN и строгая проверка загрузок.
+
+Улучшения адаптированы из [teuchezh/roamd](https://github.com/teuchezh/roamd/tree/619509415c86648b4c0cc83b4b3f4f13de5a04f3) (Apache-2.0); оригинальный проект [Ground-Zerro/roamd](https://github.com/Ground-Zerro/roamd).
+
+## Changes
+
+- Separate 6 GHz measurements, policies, client restrictions, Mesh profiles and map; WPA3-SAE/PMF for 6 GHz backhaul.
+- Respect active Beacon Request capability.
+- Traffic/airtime/station-aware roaming, retry tracking, and re-query association security on transient errors.
+- Interactive Mesh map, dashboard, measured traffic, controller state and consistent LuCI styling.
+- Preview roaming threshold recommendations before applying.
+- Stage replacement and exact rollback wpad packages without disabling APK signature verification.
+- Preserve the fork's signed feeds, strict TLS and all three supported stable OpenWrt branches.
+
+---
+
 # roamd 1.3.2-r1
 
 ## Исправления

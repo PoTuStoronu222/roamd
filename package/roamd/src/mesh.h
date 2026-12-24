@@ -88,11 +88,13 @@ struct mesh_event {
 #define MESH_WPA_MAX		16
 #define MESH_BAND_24		0x1
 #define MESH_BAND_5		0x2
+#define MESH_BAND_6		0x4
 
 struct mesh_network {
 	char id[MESH_NET_ID_LEN];
 	char ssid[MESH_SSID_MAX];
 	char encryption[MESH_ENC_MAX];
+	char encryption_6[MESH_ENC_MAX];
 	char key[MESH_KEY_MAX];
 	char network[MESH_IFACE_MAX];
 	uint8_t bands;
@@ -444,6 +446,7 @@ void mesh_log_local(const char *mac, uint8_t from_band, uint8_t to_band, const c
 		    enum mesh_event_type type);
 void mesh_log_push(const struct mesh_event *ev);
 void mesh_log_dump(struct blob_buf *b, unsigned int limit);
+void mesh_log_foreach(void (*cb)(const struct mesh_event *ev, void *priv), void *priv);
 void mesh_log_ingest(const char *id, const char *node, struct blob_attr *events);
 void mesh_log_forget(const char *id);
 void mesh_log_load(void);

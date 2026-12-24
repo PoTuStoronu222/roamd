@@ -8,6 +8,56 @@
 'require uci';
 
 var nodeUiOpen = false;
+var clientFocus = '';
+var meshActivate = function() {};
+var refreshClients = function() {};
+var nodesView = 'cards';
+var mapShowClients = true;
+var mapClientCache = null;
+var mapClientSeq = 0;
+var meshViewState = null;
+var mapCam = { x: 0, y: 0, k: 1, sig: null, user: false, w: 0, h: 0 };
+var mapPositions = {};
+var mapDragging = false;
+var mapBindSeq = 0;
+var mapObserver = null;
+var mapLive = { macs: {}, bytes: {}, rates: {} };
+
+function locationHash() {
+	try {
+		return String(location.hash || '').replace(/^#/, '');
+	} catch (e) {
+		return '';
+	}
+}
+
+function openClients(nodeId) {
+	clientFocus = nodeId || '';
+
+	try {
+		location.hash = clientFocus ? 'clients/' + encodeURIComponent(clientFocus) : 'clients';
+	} catch (e) {}
+
+	meshActivate('clients');
+	refreshClients();
+}
+
+var callRoamingStatus = rpc.declare({
+	object: 'roamd',
+	method: 'status',
+	expect: { '': {} }
+});
+
+function meshStatusWithRoaming() {
+	return Promise.all([
+		common.meshStatus(),
+		callRoamingStatus().catch(function() { return null; })
+	]).then(function(results) {
+		var state = results[0] || {};
+		state.controller_roaming = results[1];
+		return state;
+	});
+}
 
 var callMeshClients = rpc.declare({
 	object: 'roamd',
@@ -137,30 +187,12 @@ function clientSeen(c) {
 	return c.state !== 'offline';
 }
 
-var CONS_ICON = { ok: '', degraded: '⚠', broken: '⛔' };
 var ISSUE_TEXT = {
 	ssid: _('SSID differs'),
 	encryption: _('encryption differs'),
 	mobility_domain: _('mobility domain differs'),
 	ieee80211r: _('802.11r differs')
 };
-
-function consistencyCell(online, m) {
-	var state = online ? E('span', {}, _('online')) : E('span', { 'style': 'color:#888' }, _('offline'));
-
-	if (!online || !m.consistency || m.consistency === 'ok')
-		return E('div', {}, state);
-
-	var issues = (m.issues || []).map(function(i) { return ISSUE_TEXT[i] || i; }).join(', ');
-	var color = m.consistency === 'broken' ? '#c00' : '#c60';
-	var label = m.consistency === 'broken' ? _('roaming broken') : _('roaming degraded');
-
-	return E('div', {}, [
-		state, E('br'),
-		E('small', { 'style': 'color:%s'.format(color), 'title': issues },
-			'%s %s'.format(CONS_ICON[m.consistency], label))
-	]);
-}
 
 var nodeNames = {};
 
@@ -180,7 +212,9 @@ function nodeCell(node, band) {
 	if (!node && !band)
 		return '-';
 
-	return common.twoLine(E('span', {}, nodeTitle(node)), band ? common.bandLabel(band) : '');
+	var bandNode = band ? common.bandLabel(band) : '';
+
+	return common.twoLine(E('span', {}, nodeTitle(node)), bandNode);
 }
 
 function timeCell(ts) {
@@ -195,14 +229,21 @@ function clientCell(mac) {
 	return common.macCell(logNames[(mac || '').toLowerCase()], mac);
 }
 
-function logRow(ev) {
-	return [
-		timeCell(ev.ts),
-		clientCell(ev.mac),
-		nodeCell(ev.from_node, ev.from_band),
-		nodeCell(ev.to_node, ev.to_band),
-		EVENT_TYPE[ev.type] || ev.type || ''
-	];
+function logItem(ev) {
+	return E('article', { 'class': 'roamd-event' }, [
+		E('div', { 'class': 'roamd-event-meta' }, [
+			E('div', { 'class': 'roamd-event-time' }, timeCell(ev.ts)),
+			E('div', { 'class': 'roamd-event-type' }, EVENT_TYPE[ev.type] || ev.type || '')
+		]),
+		E('div', { 'class': 'roamd-event-who' }, clientCell(ev.mac)),
+		E('div', { 'class': 'roamd-route' }, [
+			E('span', { 'class': 'roamd-k' }, _('From')),
+			nodeCell(ev.from_node, ev.from_band),
+			E('span', { 'class': 'roamd-arrow' }, '→'),
+			E('span', { 'class': 'roamd-k' }, _('To')),
+			nodeCell(ev.to_node, ev.to_band)
+		])
+	]);
 }
 
 function logCsv(events) {
@@ -360,30 +401,49 @@ function runJob(call, limit, done) {
 }
 
 function discoverDialog() {
-	var body = E('div', {}, [ E('p', { 'class': 'spinning' }, _('Scanning the local network…')) ]);
+	var wrap = E('div', { 'style': 'background:transparent;color:inherit' });
+	var cancel = function() { ui.hideModal(); };
 
-	ui.showModal(_('Add a new node'), [
-		body,
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': function() { cancel(); } }, _('Close'))
-		])
-	]);
+	function help() {
+		dom.content(wrap, [
+			E('p', {}, _('To add a node: reset the new device to factory settings and make sure it has no administrator password.')),
+			E('p', {}, E('strong', {}, _('Connect a LAN port of the controller to a LAN port of the new device — not to its WAN port.'))),
+			E('p', { 'class': 'cbi-value-description' }, _('The controller needs root access to the device: SSH on port 22 without a password and, if the device has LuCI, port 80 open. Firmware where the root login is disabled or password-protected cannot be captured.')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
+				' ',
+				E('button', { 'class': 'btn cbi-button-positive', 'click': scan }, _('Scan'))
+			])
+		]);
+	}
 
-	var cancel = runJob(callMeshDiscover, Infinity, function(res) {
-		if (!res) {
-			dom.content(body, E('p', { 'class': 'alert-message warning' }, _('Could not scan the local network.')));
-			return;
-		}
+	function scan() {
+		dom.content(wrap, [
+			E('p', { 'class': 'spinning' }, _('Scanning the local network…')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': function() { cancel(); } }, _('Close'))
+			])
+		]);
 
-		var list = res.candidates || [];
+		cancel = runJob(callMeshDiscover, Infinity, function(res) {
+			if (!res) {
+				dom.content(wrap, E('p', { 'class': 'alert-message warning' }, _('Could not scan the local network.')));
+				return;
+			}
 
-		if (!list.length) {
-			dom.content(body, E('p', {}, _('No devices found. Reset the new device to factory settings and make sure it has no password, then try again.')));
-			return;
-		}
+			var list = res.candidates || [];
 
-		dom.content(body, list.map(renderCandidate));
-	});
+			if (!list.length) {
+				dom.content(wrap, E('p', {}, _('No devices found. Reset the new device to factory settings and make sure it has no password, then try again.')));
+				return;
+			}
+
+			dom.content(wrap, list.map(renderCandidate));
+		});
+	}
+
+	common.showModal(_('Add a new node'), [ wrap ]);
+	help();
 }
 
 var PKG_STATE_TEXT = {
@@ -414,7 +474,7 @@ function renderCandidate(c) {
 		'click': function(ev) { confirmAcquire(c, ev.target); }
 	}, _('Capture'));
 
-	return E('div', { 'class': 'cbi-section', 'style': 'display:flex;justify-content:space-between;align-items:center' },
+	return E('div', { 'class': 'cbi-section roamd-candidate' },
 		[ E('div', {}, lines), action ]);
 }
 
@@ -422,7 +482,7 @@ function confirmAcquire(c, button) {
 	var label = c.name && c.name !== 'OpenWrt' ? c.name : (c.model || c.addr);
 	var skip = E('input', { 'type': 'checkbox' });
 
-	ui.showModal(_('The device will be reset to factory settings'), [
+	common.showModal(_('The device will be reset to factory settings'), [
 		E('p', {}, _('Before capture, %s (%s) is reset to factory settings. Everything configured on it — networks, passwords, packages, firewall rules — is erased.').format(label, c.mac)),
 		E('p', {}, _('This is needed so the node starts from a known state: the controller rolls out the whole configuration itself, and leftovers from previous setups are the usual reason a capture breaks halfway.')),
 		E('p', {}, E('strong', { 'style': 'color:#c33' },
@@ -452,7 +512,7 @@ function startAcquire(addr, button, reset) {
 	if (button)
 		button.disabled = true;
 
-	ui.showModal(_('Capturing the node'), [ body ]);
+	common.showModal(_('Capturing the node'), [ body ]);
 
 	callMeshAcquire(addr, reset === false ? '0' : '1').then(function(res) {
 		res = res || {};
@@ -568,18 +628,8 @@ function pollAcquire(task, body, misses, kind) {
 }
 
 function renderNodes(state) {
-	var intro = E('div', {}, [
-		E('p', {}, _('This device works as the Mesh Wi-Fi system controller.')),
-		E('p', {}, _('Add other OpenWrt devices to build one wireless system with central management and monitoring.')),
-		E('div', { 'style': 'border:1px solid currentColor;border-radius:4px;padding:8px;margin:8px 0;background:transparent;color:inherit' }, [
-			E('p', { 'style': 'margin:0 0 4px 0' }, _('To add a node: reset the new device to factory settings and make sure it has no administrator password.')),
-			E('p', { 'style': 'margin:4px 0' }, E('strong', {},
-				_('Connect a LAN port of the controller to a LAN port of the new device — not to its WAN port.'))),
-			E('p', { 'style': 'margin:4px 0 0 0' }, _('Then press "Add a new node" and capture the device that appears.'))
-		]),
-		E('p', { 'class': 'cbi-value-description' }, _('The controller needs root access to the device: SSH on port 22 without a password and, if the device has LuCI, port 80 open. Firmware where the root login is disabled or password-protected cannot be captured.')),
-		E('p', {}, '')
-	]);
+	state = state || {};
+	meshViewState = state;
 
 	var deps = state.deps_ready ? '' : E('div', { 'class': 'alert-message warning' }, [
 		E('strong', {}, _('Preparing the controller is not finished')),
@@ -615,50 +665,2542 @@ function renderNodes(state) {
 			'click': function() {
 				var body = E('div', {}, E('p', { 'class': 'spinning' }, _('Reading the progress…')));
 
-				ui.showModal(kindTitle, [ body ]);
+				common.showModal(kindTitle, [ body ]);
 				pollAcquire(state.acquire.task_id, body, 0, kind);
 			}
 		}, _('Show progress')))
 	]);
 
 	var members = state.members || [];
-	var table = E('table', { 'class': 'table cbi-section-table' }, [
-		E('tr', { 'class': 'tr table-titles' }, [
-			E('th', { 'class': 'th' }, _('Node name')),
-			E('th', { 'class': 'th', 'style': 'width:1%;white-space:nowrap' }, _('Client count')),
-			E('th', { 'class': 'th' }, _('Status')),
-			E('th', { 'class': 'th' }, _('Uptime')),
-			E('th', { 'class': 'th' }, _('Via')),
-			E('th', { 'class': 'th' }, _('Connection')),
-			E('th', { 'class': 'th' }, '')
-		])
-	]);
-	var rows = [ controllerRow(state) ].concat(members.map(function(m) {
-		var actions = E('button', {
-			'class': 'btn cbi-button',
-			'click': function() { nodeDialog(m, state, refreshNodes); }
-		}, readOnly ? _('Details') : _('Settings'));
-
-		return [ nameCell(m), m.client_count || 0, consistencyCell(m.online, m),
-			m.uptime ? '%t'.format(m.uptime) : '-', viaLabel(m, state),
-			connectionCell(m), actions ];
+	var counts = state.counts || {};
+	var pref = '';
+	var cards = [ controllerCard(state) ].concat(members.map(function(m) {
+		return memberCard(m, state);
 	}));
 
-	cbi_update_table(table, rows, E('em', {}, _('No nodes yet')));
+	try {
+		pref = uci.get('roamd', 'global', 'prefer_band') || '';
+	} catch (e) {}
 
-	return E('div', {}, [ deps, running, intro, E('div', {}, addButton), E('br'), table ]);
+	var lead = E('p', { 'class': 'roamd-lead', 'style': 'margin:0' }, [
+		'%s %s'.format(String(counts.nodes || 0), _('Nodes')),
+		' · ',
+		E('button', {
+			'class': 'roamd-link',
+			'click': function(ev) { ev.preventDefault(); openClients(''); }
+		}, '%s %s'.format(String(counts.clients || 0), _('Clients'))),
+		pref ? ' · ' + preferText(pref) : ''
+	]);
+
+	if (nodesView === 'map')
+		return renderMeshMap(state, {
+			deps: deps,
+			running: running,
+			lead: lead,
+			addButton: addButton
+		});
+
+	return E('div', {}, [
+		deps, running,
+		E('div', { 'class': 'roamd-toolbar' }, [ lead, addButton ]),
+		E('div', { 'class': 'roamd-viewbar' }, [
+			nodesViewSwitch(),
+			mapClientStatus()
+		]),
+		E('div', { 'class': 'roamd-grid' }, cards)
+	]);
+}
+
+function mapClientRssi(c) {
+	var sample, dbm;
+
+	if (!c || c.wired)
+		return null;
+
+	try {
+		sample = servingSample(c);
+	} catch (e) {
+		return null;
+	}
+
+	if (!sample || sample.value == null || sample.value === '')
+		return null;
+
+	dbm = common.signed(sample.value);
+	return dbm ? dbm : null;
+}
+
+function mapUplinkRssi(m) {
+	var dbm;
+
+	if (!m || m.connection !== 'wifi' || m.uplink_signal == null || m.uplink_signal === '')
+		return null;
+
+	dbm = common.signed(m.uplink_signal);
+	return dbm ? dbm : null;
+}
+
+function mapEdgeMetric(kind, dbm) {
+	if (kind === 'wifi' && dbm)
+		return '%d %s'.format(dbm, _('dBm'));
+
+	return '';
+}
+
+function parentCycle(id, parentId, parentOf) {
+	var seen = {};
+	var cur = parentId;
+
+	while (cur) {
+		if (cur === id || seen[cur])
+			return true;
+
+		seen[cur] = true;
+		cur = parentOf[cur];
+	}
+
+	return false;
+}
+
+function meshParentId(m, state) {
+	if (!m || !m.via)
+		return '';
+
+	if (m.via === 'controller' || bssidOwner(m.via, state.self_aps))
+		return 'controller';
+
+	var members = state.members || [];
+	var i;
+
+	for (i = 0; i < members.length; i++)
+		if (members[i].id !== m.id && bssidOwner(m.via, members[i].aps))
+			return members[i].id;
+
+	return '';
+}
+
+function meshMapGraph(state) {
+	var members = state.members || [];
+	var parentOf = {};
+	var children = { controller: [] };
+	var orphans = [];
+
+	members.forEach(function(m) {
+		if (!m || !m.id || m.id === 'controller')
+			return;
+
+		children[m.id] = children[m.id] || [];
+		parentOf[m.id] = meshParentId(m, state);
+	});
+
+	members.forEach(function(m) {
+		var p;
+
+		if (!m || !m.id || m.id === 'controller')
+			return;
+
+		p = parentOf[m.id];
+
+		if (p && children[p] && !parentCycle(m.id, p, parentOf))
+			children[p].push(m.id);
+		else
+			orphans.push(m.id);
+	});
+
+	return { children: children, orphans: orphans, parentOf: parentOf };
+}
+
+function mapClientLabel(c, hints, ov) {
+	var named = '';
+
+	if (c && c.mac) {
+		try {
+			named = common.clientLabel(hints || {}, ov || {}, c.mac) || '';
+		} catch (e) {}
+	}
+
+	if (!named && c && c.host)
+		named = c.host;
+
+	return named || (c && c.mac) || '';
+}
+
+function mapClientSig(cache) {
+	if (!cache)
+		return '';
+
+	if (cache.failed)
+		return 'failed';
+
+	return (cache.clients || []).map(function(c) {
+		return [
+			String(c.mac || '').toLowerCase(),
+			c.node || '',
+			c.state || '',
+			c.wired ? '1' : '0',
+			c.band || '',
+			mapClientRssi(c) == null ? '' : String(mapClientRssi(c)),
+			c.rate ? String(c.rate) : '',
+			mapClientLabel(c, cache.hints, cache.ov)
+		].join('\t');
+	}).join('\n');
+}
+
+function safeOverrides() {
+	try {
+		return common.deviceOverrides();
+	} catch (e) {
+		return {};
+	}
+}
+
+function mapClientsByNode(state) {
+	var cache = mapClientCache;
+	var by = {};
+	var service;
+
+	if (!cache || cache.failed)
+		return by;
+
+	service = serviceMacs(state.members);
+
+	(cache.clients || []).forEach(function(c) {
+		var id;
+
+		if (!c || !c.mac || !clientSeen(c) || service[String(c.mac).toLowerCase()])
+			return;
+
+		id = c.node || 'controller';
+		(by[id] || (by[id] = [])).push(c);
+	});
+
+	Object.keys(by).forEach(function(id) {
+		by[id].sort(function(a, b) {
+			var an = mapClientLabel(a, cache.hints, cache.ov);
+			var bn = mapClientLabel(b, cache.hints, cache.ov);
+			var am = an === a.mac ? 1 : 0;
+			var bm = bn === b.mac ? 1 : 0;
+
+			if (am !== bm)
+				return am - bm;
+
+			if (an === bn)
+				return 0;
+
+			return an < bn ? -1 : 1;
+		});
+	});
+
+	return by;
+}
+
+function ensureMapClients() {
+	var seq;
+
+	if (nodesView !== 'map' || !mapShowClients)
+		return;
+
+	seq = ++mapClientSeq;
+
+	return Promise.all([
+		callMeshClients().catch(function() { return null; }),
+		common.hostHints().catch(function() { return {}; }),
+		uci.load('roamd').catch(function() { return null; })
+	]).then(function(res) {
+		var next, list, trafficChanged, mapChanged;
+
+		if (seq !== mapClientSeq)
+			return;
+
+		if (!res[0]) {
+			next = { clients: [], hints: {}, ov: {}, failed: true };
+		} else {
+			list = (res[0] && res[0].clients) || res[0] || [];
+
+			if (!Array.isArray(list))
+				list = [];
+
+			next = {
+				clients: list,
+				hints: res[1] || {},
+				ov: safeOverrides(),
+				failed: false
+			};
+		}
+
+		trafficChanged = noteClientTraffic(next);
+		mapChanged = !mapClientCache || mapClientSig(next) !== mapClientSig(mapClientCache);
+		mapClientCache = next;
+
+		if ((trafficChanged || mapChanged) && nodesView === 'map' && mapShowClients)
+			replaceNodes(meshViewState);
+	}, function() {
+		if (seq !== mapClientSeq)
+			return;
+
+		if (mapClientCache && mapClientCache.failed)
+			return;
+
+		mapClientCache = { clients: [], hints: {}, ov: {}, failed: true };
+		noteClientTraffic(mapClientCache);
+
+		if (nodesView === 'map' && mapShowClients)
+			replaceNodes(meshViewState);
+	});
+}
+
+function nodesViewSwitch() {
+	function option(id, label) {
+		return E('label', { 'class': 'roamd-switch-opt' }, [
+			E('input', {
+				'type': 'radio',
+				'name': 'roamd-nodes-view',
+				'value': id,
+				'checked': nodesView === id ? 'checked' : null,
+				'change': function() {
+					if (nodesView === id)
+						return;
+
+					nodesView = id;
+					replaceNodes(meshViewState);
+					ensureMapClients();
+				}
+			}),
+			E('span', {}, label)
+		]);
+	}
+
+	return E('div', {
+		'class': 'roamd-switch',
+		'role': 'radiogroup',
+		'aria-label': _('View')
+	}, [
+		option('cards', _('Dashboard')),
+		option('map', _('Map'))
+	]);
+}
+
+function mapClientSwitch() {
+	return E('label', { 'class': 'roamd-switch-check' }, [
+		E('input', {
+			'type': 'checkbox',
+			'checked': mapShowClients ? 'checked' : null,
+			'change': function(ev) {
+				mapShowClients = !!ev.target.checked;
+				replaceNodes(meshViewState);
+				ensureMapClients();
+			}
+		}),
+		E('span', { 'class': 'roamd-switch-ui', 'aria-hidden': 'true' }),
+		E('span', {}, _('Show clients'))
+	]);
+}
+
+function mapClientStatus() {
+	if (nodesView !== 'map' || !mapShowClients)
+		return '';
+
+	if (!mapClientCache)
+		return E('span', { 'class': 'roamd-muted' }, _('Loading clients…'));
+
+	if (mapClientCache.failed)
+		return E('span', { 'class': 'roamd-muted' }, _('Clients could not be loaded'));
+
+	return '';
+}
+
+/* mapgeom-start */
+var MAP_THEME = {
+	bg: 'var(--roamd-map-bg, #16181d)',
+	grid: 'var(--roamd-map-grid, #353c47)',
+	star: 'var(--roamd-map-star, #e04e5d)',
+	starStroke: 'var(--roamd-map-starstroke, #4a1820)',
+	node: 'var(--roamd-map-node, #4ea3e0)',
+	nodeStroke: 'var(--roamd-map-nodestroke, #143044)',
+	client: 'var(--roamd-map-client, #97b552)',
+	clientStroke: 'var(--roamd-map-clientstroke, #243012)',
+	unknown: 'var(--roamd-map-unknown, #e0a15a)',
+	off: 'var(--roamd-map-off, #8a93a0)',
+	cable: 'var(--roamd-map-cable, #9aa7b8)',
+	radio: 'var(--roamd-map-radio, #e0a15a)',
+	label: 'var(--roamd-map-label, #f4f6f8)',
+	mac: 'var(--roamd-map-mac, #b7bdc7)',
+	metric: 'var(--roamd-map-metric, #c5cad3)',
+	metricRadio: 'var(--roamd-map-metricradio, #f0c48a)',
+	speed: 'var(--roamd-map-speed, #d7e4f5)',
+	legend: 'var(--roamd-map-legend, #d5d8de)',
+	dot: 'var(--roamd-map-dot, #f7f4ea)',
+	haloC: 'var(--roamd-map-haloc, rgba(224,78,93,0.30))',
+	haloN: 'var(--roamd-map-halon, rgba(78,163,224,0.24))',
+	haloK: 'var(--roamd-map-halok, rgba(151,181,82,0.22))'
+};
+
+function mapGeomHypot(x, y) {
+	return Math.sqrt(x * x + y * y);
+}
+
+function mapGeomRadius(kind) {
+	if (kind === 'controller')
+		return 16;
+
+	if (kind === 'client')
+		return 7;
+
+	return 12;
+}
+
+function mapGeomTextWidth(text, size) {
+	var s = String(text || '');
+	var w = 0;
+	var i, c;
+
+	for (i = 0; i < s.length; i++) {
+		c = s.charCodeAt(i);
+		if (c === 32)
+			w += size * 0.34;
+		else if (c === 58)
+			w += size * 0.36;
+		else if (c < 128)
+			w += size * 0.60;
+		else
+			w += size * 0.64;
+	}
+
+	return w;
+}
+
+function mapGeomSplitName(text) {
+	var parts, best, score, i, left, right, diff;
+
+	text = String(text || '');
+
+	if (text.length <= 16)
+		return [ text ];
+
+	parts = text.split(/\s+/);
+
+	if (parts.length < 2)
+		return [ text ];
+
+	best = 1;
+	score = 1e9;
+
+	for (i = 1; i < parts.length; i++) {
+		left = parts.slice(0, i).join(' ');
+		right = parts.slice(i).join(' ');
+		diff = Math.abs(left.length - right.length);
+
+		if (diff < score) {
+			score = diff;
+			best = i;
+		}
+	}
+
+	return [ parts.slice(0, best).join(' '), parts.slice(best).join(' ') ];
+}
+
+function mapGeomLines(name, mac) {
+	var lines = [];
+	var showName = !!(name && (!mac || String(name).toLowerCase() !== String(mac).toLowerCase()));
+
+	if (showName) {
+		mapGeomSplitName(name).forEach(function(part) {
+			if (!part)
+				return;
+
+			lines.push({ text: part, size: 15, fill: MAP_THEME.label, weight: 600 });
+		});
+	}
+
+	if (mac)
+		lines.push({
+			text: String(mac),
+			size: showName ? 11 : 15,
+			secondary: showName,
+			fill: showName ? MAP_THEME.mac : MAP_THEME.label,
+			weight: showName ? 400 : 600
+		});
+
+	if (!lines.length)
+		lines.push({ text: name || mac || '', size: 15, fill: MAP_THEME.label, weight: 600 });
+
+	return lines;
+}
+
+function mapGeomMeasure(lines) {
+	var w = 0;
+	var h = 0;
+
+	(lines || []).forEach(function(ln, i) {
+		w = Math.max(w, mapGeomTextWidth(ln.text, ln.size));
+		h += ln.size + (i ? 3 : 0);
+	});
+
+	return { w: w, h: Math.max(h, 12) };
+}
+
+function mapGeomLabelSpan(lines) {
+	return mapGeomMeasure(lines).w + 22;
+}
+
+function mapGeomBox(x, y, anchor, lines) {
+	var m = mapGeomMeasure(lines);
+	var x0 = x - m.w / 2;
+
+	if (anchor === 'start')
+		x0 = x;
+	else if (anchor === 'end')
+		x0 = x - m.w;
+
+	return {
+		x: x,
+		y: y,
+		anchor: anchor,
+		lines: lines,
+		x0: x0,
+		y0: y - (lines[0] ? lines[0].size : 12),
+		x1: x0 + m.w,
+		y1: y - (lines[0] ? lines[0].size : 12) + m.h
+	};
+}
+
+function mapGeomStar(cx, cy, outer, inner, n) {
+	var pts = [];
+	var i, a, r;
+
+	for (i = 0; i < n * 2; i++) {
+		a = -Math.PI / 2 + i * Math.PI / n;
+		r = (i % 2) ? inner : outer;
+		pts.push((Math.round((cx + Math.cos(a) * r) * 10) / 10) + ',' +
+			(Math.round((cy + Math.sin(a) * r) * 10) / 10));
+	}
+
+	return pts.join(' ');
+}
+
+function mapGeomAngForward(from, to) {
+	var d = to - from;
+
+	while (d <= 0)
+		d += Math.PI * 2;
+
+	while (d > Math.PI * 2)
+		d -= Math.PI * 2;
+
+	return d;
+}
+
+function mapGeomRingCap(r, sector, span) {
+	var arc = Math.max(0.35, sector) * 0.9;
+	var half = span / 2;
+
+	if (!(r > half + 4))
+		return 1;
+
+	var step = 2 * Math.asin(Math.min(0.96, half / r));
+
+	if (!(step > 0))
+		return 1;
+
+	return Math.max(1, Math.floor(arc / step) + 1);
+}
+
+function mapGeomLayout(items) {
+	var byId = {};
+	var list = [];
+	var structKids = {};
+	var clientKids = {};
+	var pos = {};
+	var seen = {};
+	var rootKids, nRoot, ring, start, i, id;
+
+	(items || []).forEach(function(item) {
+		var copy, parent;
+
+		if (!item || !item.id || byId[item.id])
+			return;
+
+		copy = {
+			id: item.id,
+			kind: item.kind || 'node',
+			parent: item.parent || '',
+			name: item.name || '',
+			mac: item.mac || '',
+			online: item.online !== false,
+			unknown: !!item.unknown,
+			link: item.link || '',
+			metric: item.metric || '',
+			metricKind: item.metricKind || '',
+			active: !!item.active
+		};
+		copy.lines = mapGeomLines(copy.name, copy.mac);
+		parent = copy.parent;
+
+		if (copy.kind === 'controller')
+			parent = '';
+		else if (parent && parent !== 'controller') {
+			/* parent may not be copied yet; resolved after the scan */
+		}
+
+		copy.parent = parent;
+		byId[copy.id] = copy;
+		list.push(copy);
+	});
+
+	if (!byId.controller) {
+		byId.controller = {
+			id: 'controller',
+			kind: 'controller',
+			parent: '',
+			name: '',
+			mac: '',
+			online: true,
+			unknown: false,
+			link: '',
+			metric: '',
+			metricKind: '',
+			lines: mapGeomLines('', '')
+		};
+		list.unshift(byId.controller);
+	}
+
+	list.forEach(function(item) {
+		if (item.kind === 'controller') {
+			item.parent = '';
+			return;
+		}
+
+		if (item.parent && !byId[item.parent])
+			item.parent = item.kind === 'client' ? 'controller' : '';
+	});
+
+	function addChild(bucket, pid, cid) {
+		if (!bucket[pid])
+			bucket[pid] = [];
+
+		bucket[pid].push(cid);
+	}
+
+	list.forEach(function(item) {
+		if (item.kind === 'controller')
+			return;
+
+		if (item.kind === 'client')
+			addChild(clientKids, item.parent || 'controller', item.id);
+		else
+			addChild(structKids, item.parent || '', item.id);
+	});
+
+	function byLabel(a, b) {
+		var an = byId[a];
+		var bn = byId[b];
+		var as = ((an.name || an.mac || an.id) + '').toLowerCase();
+		var bs = ((bn.name || bn.mac || bn.id) + '').toLowerCase();
+
+		if (as < bs)
+			return -1;
+
+		if (as > bs)
+			return 1;
+
+		return an.id < bn.id ? -1 : (an.id > bn.id ? 1 : 0);
+	}
+
+	Object.keys(structKids).forEach(function(pid) {
+		structKids[pid].sort(byLabel);
+	});
+	Object.keys(clientKids).forEach(function(pid) {
+		clientKids[pid].sort(byLabel);
+	});
+
+	pos.controller = { x: 0, y: 0, angle: -Math.PI / 2, depth: 0 };
+	rootKids = (structKids.controller || []).concat(structKids[''] || []);
+	nRoot = rootKids.length;
+	ring = 228;
+
+	if (nRoot > 1) {
+		var widest = 120;
+
+		rootKids.forEach(function(cid) {
+			widest = Math.max(widest, mapGeomLabelSpan(byId[cid].lines));
+		});
+		ring = Math.max(228, (widest + 56) / (2 * Math.sin(Math.PI / nRoot)));
+	}
+
+	start = -0.62;
+
+	rootKids.forEach(function(cid, idx) {
+		var a = nRoot ? start + idx * (Math.PI * 2 / nRoot) : start;
+
+		pos[cid] = {
+			x: Math.cos(a) * ring,
+			y: Math.sin(a) * ring,
+			angle: a,
+			depth: 1
+		};
+	});
+
+	function placeSubtree(pid, depth) {
+		var kids = structKids[pid] || [];
+		var p = pos[pid];
+		var spread, baseR, step, a0;
+
+		if (!p || !kids.length || seen[pid])
+			return;
+
+		seen[pid] = true;
+		spread = Math.min(Math.PI * 0.85, Math.max(0.7, 0.42 * kids.length));
+		baseR = mapGeomHypot(p.x, p.y) + 210;
+		step = kids.length > 1 ? spread / (kids.length - 1) : 0;
+		a0 = p.angle - spread / 2;
+
+		kids.forEach(function(cid, idx) {
+			var a;
+
+			if (pos[cid])
+				return;
+
+			a = kids.length === 1 ? p.angle : a0 + step * idx;
+			pos[cid] = {
+				x: Math.cos(a) * baseR,
+				y: Math.sin(a) * baseR,
+				angle: a,
+				depth: depth + 1
+			};
+			placeSubtree(cid, depth + 1);
+		});
+	}
+
+	rootKids.forEach(function(cid) {
+		placeSubtree(cid, 1);
+	});
+	seen.controller = true;
+
+	function placeClients(pid, ids, sector, center, baseR) {
+		var left = (ids || []).slice();
+		var r = Math.max(baseR, 200);
+		var guard = 0;
+
+		while (left.length && guard < 10) {
+			var widest = 100;
+			var goal, cap, take, m, arc, step, minStep, t, a, cid;
+
+			guard++;
+			left.forEach(function(cid) {
+				widest = Math.max(widest, mapGeomLabelSpan(byId[cid].lines));
+			});
+			goal = Math.min(left.length, sector > 2.2 ? 8 : 6);
+
+			while (r < baseR + 900 && mapGeomRingCap(r, sector, widest) < goal)
+				r += 42;
+
+			cap = Math.max(1, mapGeomRingCap(r, sector, widest));
+			take = left.splice(0, cap);
+			m = take.length;
+			arc = Math.max(0.2, sector) * 0.88;
+			step = m > 1 ? arc / (m - 1) : 0;
+			minStep = widest >= r * 1.9 ? step : 2 * Math.asin(Math.min(0.96, (widest / 2) / r));
+
+			if (m > 1 && step < minStep) {
+				step = minStep;
+				arc = step * (m - 1);
+			}
+
+			for (t = 0; t < m; t++) {
+				cid = take[t];
+				a = m === 1 ? center : (center - arc / 2 + arc * (t / (m - 1)));
+				pos[cid] = {
+					x: Math.cos(a) * r,
+					y: Math.sin(a) * r,
+					angle: a,
+					depth: (pos[pid] ? pos[pid].depth + 1 : 1)
+				};
+			}
+
+			r += Math.max(112, Math.round(widest * 0.42));
+		}
+	}
+
+	var ordered = rootKids.slice().sort(function(a, b) {
+		return pos[a].angle - pos[b].angle;
+	});
+
+	ordered.forEach(function(cid, idx) {
+		var clients = clientKids[cid] || [];
+		var a, prev, next, gapPrev, gapNext, sector, parentR;
+
+		if (!clients.length)
+			return;
+
+		a = pos[cid].angle;
+
+		if (ordered.length < 2) {
+			sector = Math.PI * 1.35;
+		} else {
+			prev = pos[ordered[(idx - 1 + ordered.length) % ordered.length]].angle;
+			next = pos[ordered[(idx + 1) % ordered.length]].angle;
+			gapPrev = mapGeomAngForward(prev, a);
+			gapNext = mapGeomAngForward(a, next);
+			sector = Math.min(Math.PI * 1.05, (gapPrev / 2 + gapNext / 2) * 0.82);
+		}
+
+		parentR = mapGeomHypot(pos[cid].x, pos[cid].y);
+		placeClients(cid, clients, Math.max(0.7, sector), a, parentR + 176);
+	});
+
+	Object.keys(clientKids).forEach(function(pid) {
+		var p, clients;
+
+		if (pid === 'controller' || !pid)
+			return;
+
+		if (ordered.indexOf(pid) >= 0 || !pos[pid])
+			return;
+
+		clients = clientKids[pid] || [];
+		p = pos[pid];
+		placeClients(pid, clients, Math.PI * 0.9, p.angle, mapGeomHypot(p.x, p.y) + 176);
+	});
+
+	(function placeControllerClients() {
+		var clients = (clientKids.controller || []).concat(clientKids[''] || []);
+		var gaps, buckets, g;
+
+		if (!clients.length)
+			return;
+
+		if (!ordered.length) {
+			placeClients('controller', clients, Math.PI * 2, -Math.PI / 2, ring + 40);
+			return;
+		}
+
+		gaps = [];
+
+		for (g = 0; g < ordered.length; g++) {
+			var a0 = pos[ordered[g]].angle;
+			var a1 = pos[ordered[(g + 1) % ordered.length]].angle;
+			var span = mapGeomAngForward(a0, a1);
+
+			gaps.push({ mid: a0 + span / 2, span: span });
+		}
+
+		buckets = gaps.map(function() { return []; });
+		clients.forEach(function(cid) {
+			var best = 0;
+			var gi;
+
+			for (gi = 1; gi < gaps.length; gi++) {
+				if (buckets[gi].length / gaps[gi].span < buckets[best].length / gaps[best].span)
+					best = gi;
+			}
+
+			buckets[best].push(cid);
+		});
+
+		buckets.forEach(function(bucket, gi) {
+			var span = gaps[gi].span;
+			var s, r;
+
+			if (!bucket.length)
+				return;
+
+			s = Math.sin(Math.min(span / 4, 1.15));
+			r = ring + 36;
+
+			if (s > 0.08)
+				r = Math.max(r, 150 / (2 * s));
+
+			placeClients('controller', bucket, Math.max(0.55, span * 0.52), gaps[gi].mid, r);
+		});
+	})();
+
+	function separate() {
+		var ids = Object.keys(pos);
+		var k, i, j, a, b, na, nb, dx, dy, d, minD, push, parent, minOut;
+
+		for (k = 0; k < 48; k++) {
+			var moved = false;
+
+			for (i = 0; i < ids.length; i++) {
+				na = byId[ids[i]];
+
+				if (!na || na.kind !== 'client' || !pos[na.parent])
+					continue;
+
+				a = pos[ids[i]];
+				parent = pos[na.parent];
+				dx = a.x - parent.x;
+				dy = a.y - parent.y;
+				d = mapGeomHypot(dx, dy) || 1;
+				minOut = mapGeomRadius(byId[na.parent].kind) + mapGeomRadius('client') + 132;
+
+				if (d < minOut) {
+					a.x = parent.x + dx / d * minOut;
+					a.y = parent.y + dy / d * minOut;
+					moved = true;
+				}
+			}
+
+			for (i = 0; i < ids.length; i++) {
+				for (j = i + 1; j < ids.length; j++) {
+					a = pos[ids[i]];
+					b = pos[ids[j]];
+					na = byId[ids[i]];
+					nb = byId[ids[j]];
+					dx = b.x - a.x;
+					dy = b.y - a.y;
+					d = mapGeomHypot(dx, dy) || 0.01;
+					minD = mapGeomRadius(na.kind) + mapGeomRadius(nb.kind) + 30;
+
+					if (d >= minD)
+						continue;
+
+					push = (minD - d);
+
+					if (na.kind === 'controller' && nb.kind === 'controller')
+						continue;
+
+					if (na.kind === 'controller') {
+						b.x += dx / d * push;
+						b.y += dy / d * push;
+					} else if (nb.kind === 'controller') {
+						a.x -= dx / d * push;
+						a.y -= dy / d * push;
+					} else {
+						a.x -= dx / d * push / 2;
+						a.y -= dy / d * push / 2;
+						b.x += dx / d * push / 2;
+						b.y += dy / d * push / 2;
+					}
+
+					moved = true;
+				}
+			}
+
+			if (!moved)
+				break;
+		}
+
+		Object.keys(pos).forEach(function(cid) {
+			if (byId[cid] && byId[cid].kind === 'controller')
+				return;
+
+			pos[cid].angle = Math.atan2(pos[cid].y, pos[cid].x);
+		});
+	}
+
+	separate();
+
+	function placeLabel(item) {
+		var p = pos[item.id];
+		var lines = item.lines;
+		var measured = mapGeomMeasure(lines);
+		var anchor, x, y, a, c, s;
+
+		if (item.kind === 'controller') {
+			anchor = 'middle';
+			x = p.x;
+			y = p.y + mapGeomRadius(item.kind) + 18;
+		} else if (item.kind === 'node') {
+			anchor = 'middle';
+			x = p.x;
+			y = p.y - mapGeomRadius(item.kind) - 18 - measured.h + lines[0].size;
+		} else {
+			a = Math.atan2(p.y, p.x);
+			c = Math.cos(a);
+			s = Math.sin(a);
+
+			if (Math.abs(c) >= 0.42) {
+				anchor = c > 0 ? 'start' : 'end';
+				x = p.x + c * (mapGeomRadius(item.kind) + 9);
+				y = p.y + s * 8 + lines[0].size * 0.35;
+			} else if (s >= 0) {
+				anchor = 'middle';
+				x = p.x;
+				y = p.y + mapGeomRadius(item.kind) + 16;
+			} else {
+				anchor = 'middle';
+				x = p.x;
+				y = p.y - mapGeomRadius(item.kind) - 8 - measured.h + lines[0].size;
+			}
+		}
+
+		item.label = mapGeomBox(x, y, anchor, lines);
+		item.x = p.x;
+		item.y = p.y;
+		item.r = mapGeomRadius(item.kind);
+		item.angle = p.angle;
+	}
+
+	list.forEach(function(item) {
+		if (pos[item.id])
+			placeLabel(item);
+	});
+
+	function pushLabel(item, dx, dy) {
+		var box = item.label;
+
+		box.x += dx;
+		box.y += dy;
+		box.x0 += dx;
+		box.y0 += dy;
+		box.x1 += dx;
+		box.y1 += dy;
+	}
+
+	function overlap(a, b, pad) {
+		return a.x0 < b.x1 + pad && a.x1 > b.x0 - pad && a.y0 < b.y1 + pad && a.y1 > b.y0 - pad;
+	}
+
+	function hitsCircle(box, x, y, r) {
+		var cx = Math.max(box.x0, Math.min(x, box.x1));
+		var cy = Math.max(box.y0, Math.min(y, box.y1));
+		var dx = cx - x;
+		var dy = cy - y;
+
+		return dx * dx + dy * dy < r * r;
+	}
+
+	(function separateLabels() {
+		var labeled = list.filter(function(item) { return item.label; });
+		var k, i, j, a, b, dx, dy, ox, oy, sx, sy, push;
+
+		for (k = 0; k < 56; k++) {
+			var moved = false;
+
+			for (i = 0; i < labeled.length; i++) {
+				for (j = i + 1; j < labeled.length; j++) {
+					a = labeled[i].label;
+					b = labeled[j].label;
+
+					if (!overlap(a, b, 5))
+						continue;
+
+					dx = ((b.x0 + b.x1) - (a.x0 + a.x1)) || 1;
+					dy = ((b.y0 + b.y1) - (a.y0 + a.y1)) || 0.2;
+					ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+					oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+
+					if (ox < oy) {
+						sx = dx >= 0 ? 1 : -1;
+						push = ox / 2 + 4;
+						pushLabel(labeled[i], -sx * push, 0);
+						pushLabel(labeled[j], sx * push, 0);
+					} else {
+						sy = dy >= 0 ? 1 : -1;
+						push = oy / 2 + 4;
+						pushLabel(labeled[i], 0, -sy * push);
+						pushLabel(labeled[j], 0, sy * push);
+					}
+
+					moved = true;
+				}
+			}
+
+			for (i = 0; i < labeled.length; i++) {
+				for (j = 0; j < labeled.length; j++) {
+					if (!hitsCircle(labeled[i].label, labeled[j].x, labeled[j].y, labeled[j].r + 12))
+						continue;
+
+					dx = (labeled[i].label.x0 + labeled[i].label.x1) / 2 - labeled[j].x;
+					dy = (labeled[i].label.y0 + labeled[i].label.y1) / 2 - labeled[j].y;
+
+					if (mapGeomHypot(dx, dy) < 1) {
+						dx = 0;
+						dy = labeled[i].kind === 'controller' ? 1 : -1;
+					}
+
+					var len = mapGeomHypot(dx, dy) || 1;
+
+					pushLabel(labeled[i], dx / len * 7, dy / len * 7);
+					moved = true;
+				}
+			}
+
+			if (!moved)
+				break;
+		}
+	})();
+
+	var nodes = list.filter(function(item) { return !!pos[item.id]; });
+	var edges = [];
+
+	nodes.forEach(function(item) {
+		var parent, a, b, dx, dy, len, px, py, mx, my, tries, show, box, t, lx, ly;
+
+		if (!item.parent || !pos[item.parent] || !pos[item.id])
+			return;
+
+		if (item.kind !== 'client' && !item.link)
+			return;
+
+		parent = byId[item.parent];
+		a = {
+			x: pos[item.parent].x,
+			y: pos[item.parent].y
+		};
+		b = { x: pos[item.id].x, y: pos[item.id].y };
+		dx = b.x - a.x;
+		dy = b.y - a.y;
+		len = mapGeomHypot(dx, dy) || 1;
+		a = {
+			x: a.x + dx / len * (mapGeomRadius(parent.kind) + 11),
+			y: a.y + dy / len * (mapGeomRadius(parent.kind) + 11)
+		};
+		b = {
+			x: b.x - dx / len * (mapGeomRadius(item.kind) + 11),
+			y: b.y - dy / len * (mapGeomRadius(item.kind) + 11)
+		};
+		dx = b.x - a.x;
+		dy = b.y - a.y;
+		len = mapGeomHypot(dx, dy) || 1;
+		px = -dy / len;
+		py = dx / len;
+
+		if (py > 0) {
+			px = -px;
+			py = -py;
+		}
+
+		show = false;
+		lx = (a.x + b.x) / 2;
+		ly = (a.y + b.y) / 2;
+
+		if (item.metric) {
+			var mw = mapGeomTextWidth(item.metric, 11) + 8;
+			var mh = 14;
+
+			for (t = 0; t < 5; t++) {
+				var dist = 12 + t * 7;
+				var flip = t % 2 ? -1 : 1;
+
+				mx = (a.x + b.x) / 2 + px * dist * flip;
+				my = (a.y + b.y) / 2 + py * dist * flip;
+				box = {
+					x0: mx - mw / 2,
+					y0: my - 11,
+					x1: mx + mw / 2,
+					y1: my + 3
+				};
+
+				var blocked = false;
+				var n;
+
+				for (n = 0; n < nodes.length; n++) {
+					if (hitsCircle(box, nodes[n].x, nodes[n].y, nodes[n].r + 4) ||
+						(nodes[n].label && overlap(box, nodes[n].label, 2))) {
+						blocked = true;
+						break;
+					}
+				}
+
+				if (!blocked) {
+					show = true;
+					lx = mx;
+					ly = my;
+					break;
+				}
+			}
+		}
+
+		edges.push({
+			from: item.parent,
+			to: item.id,
+			kind: item.link || (item.kind === 'client' ? 'wifi' : ''),
+			metric: item.metric || '',
+			metricKind: item.metricKind || '',
+			x1: a.x,
+			y1: a.y,
+			x2: b.x,
+			y2: b.y,
+			lx: lx,
+			ly: ly,
+			active: !!item.active
+		});
+	});
+
+	var bounds = null;
+
+	function grow(x, y) {
+		if (!bounds) {
+			bounds = { x0: x, y0: y, x1: x, y1: y };
+			return;
+		}
+
+		bounds.x0 = Math.min(bounds.x0, x);
+		bounds.y0 = Math.min(bounds.y0, y);
+		bounds.x1 = Math.max(bounds.x1, x);
+		bounds.y1 = Math.max(bounds.y1, y);
+	}
+
+	nodes.forEach(function(item) {
+		grow(item.x - item.r, item.y - item.r);
+		grow(item.x + item.r, item.y + item.r);
+
+		if (item.label) {
+			grow(item.label.x0, item.label.y0);
+			grow(item.label.x1, item.label.y1);
+		}
+	});
+	edges.forEach(function(edge) {
+		grow(edge.x1, edge.y1);
+		grow(edge.x2, edge.y2);
+
+		if (edge.metric)
+			grow(edge.lx, edge.ly);
+	});
+
+	if (!bounds)
+		bounds = { x0: -80, y0: -80, x1: 80, y1: 80 };
+
+	return {
+		nodes: nodes,
+		edges: edges,
+		bounds: bounds
+	};
+}
+
+function mapGeomFit(w, h, bounds) {
+	var pad = 32;
+	var bw = Math.max(40, bounds.x1 - bounds.x0);
+	var bh = Math.max(40, bounds.y1 - bounds.y0);
+	var k = Math.min((w - pad * 2) / bw, (h - pad * 2) / bh);
+
+	if (!isFinite(k) || k <= 0)
+		k = 1;
+
+	k = Math.max(0.12, Math.min(k, 2.5));
+
+	return {
+		k: k,
+		x: (w - bw * k) / 2 - bounds.x0 * k,
+		y: (h - bh * k) / 2 - bounds.y0 * k
+	};
+}
+/* mapgeom-end */
+
+function svgEl(tag, attrs, children) {
+	var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+	var key;
+
+	attrs = attrs || {};
+
+	for (key in attrs)
+		if (attrs[key] != null && attrs[key] !== '')
+			el.setAttribute(key, String(attrs[key]));
+
+	(children || []).forEach(function(child) {
+		if (child == null || child === '')
+			return;
+
+		el.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+	});
+
+	return el;
+}
+
+function mapReduceMotion() {
+	try {
+		return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	} catch (e) {
+		return false;
+	}
+}
+
+/* Bridge throughput is kbit/s from the daemon. Both fields are absent until two samples exist. */
+function mapBridgeSpeed(src) {
+	var rx, tx, parts;
+
+	if (!src || src.rx_kbps == null || src.tx_kbps == null)
+		return '';
+
+	rx = Number(src.rx_kbps);
+	tx = Number(src.tx_kbps);
+	parts = [];
+
+	if (isFinite(rx) && rx > 0)
+		parts.push('↓' + formatMbps(rx));
+
+	if (isFinite(tx) && tx > 0)
+		parts.push('↑' + formatMbps(tx));
+
+	if (!parts.length)
+		return '';
+
+	return parts.join(' ') + ' ' + _('Mbit/s');
+}
+
+function mapClientSpeed(mac) {
+	var rate = mapLive.rates[String(mac || '').toLowerCase()];
+
+	if (!rate)
+		return '';
+
+	return '↓%s ↑%s %s'.format(formatMbps(rate.rx), formatMbps(rate.tx), _('Mbit/s'));
+}
+
+function mapBridgeActive(src) {
+	if (!src || src.rx_kbps == null || src.tx_kbps == null)
+		return false;
+
+	return Number(src.rx_kbps) > 0 || Number(src.tx_kbps) > 0;
+}
+
+function noteClientTraffic(cache) {
+	var bytes = {};
+	var macs = {};
+	var rates = {};
+	var now = performance.now();
+	var previousRates = JSON.stringify(mapLive.rates);
+
+	cache.clients.forEach(function(c) {
+		var key, rx, tx, prev, elapsed, source;
+
+		if (!c || !c.mac || c.state === 'offline' ||
+		    c.rx_bytes == null || c.tx_bytes == null)
+			return;
+
+		key = String(c.mac).toLowerCase();
+		rx = Number(c.rx_bytes);
+		tx = Number(c.tx_bytes);
+
+		if (!isFinite(rx) || !isFinite(tx) || rx < 0 || tx < 0)
+			return;
+
+		source = [ c.node || 'controller', c.band || '', !!c.wired ].join('/');
+		prev = mapLive.bytes[key];
+		elapsed = prev ? (now - prev.time) / 1000 : 0;
+		bytes[key] = { rx: rx, tx: tx, time: now, source: source };
+
+		// Rebaseline after roaming, counter resets or a long polling gap.
+		if (!prev || prev.source !== source || elapsed <= 0 || elapsed > 30 ||
+		    rx < prev.rx || tx < prev.tx)
+			return;
+
+		rates[key] = {
+			rx: (rx - prev.rx) * 8 / elapsed / 1000,
+			tx: (tx - prev.tx) * 8 / elapsed / 1000
+		};
+
+		if (rx > prev.rx || tx > prev.tx)
+			macs[key] = true;
+	});
+
+	mapLive.bytes = bytes;
+	mapLive.macs = macs;
+	mapLive.rates = rates;
+
+	return previousRates !== JSON.stringify(rates);
+}
+
+function mapRecentMotion(state) {
+	var now = Date.now() / 1000;
+	var nodes = {};
+	var macs = {};
+
+	(state.members || []).forEach(function(m) {
+		(m.events || []).forEach(function(ev) {
+			var age;
+
+			if (!ev || ev.ts == null)
+				return;
+
+			if (ev.type !== 'roam' && ev.type !== 'steer')
+				return;
+
+			age = now - Number(ev.ts);
+
+			if (!isFinite(age) || age < 0 || age > 20)
+				return;
+
+			if (m && m.id)
+				nodes[m.id] = true;
+
+			if (ev.to_node)
+				nodes[ev.to_node] = true;
+
+			if (ev.from_node)
+				nodes[ev.from_node] = true;
+
+			if (ev.mac)
+				macs[String(ev.mac).toLowerCase()] = true;
+		});
+	});
+
+	return { nodes: nodes, macs: macs };
+}
+
+function mapLegend() {
+	function sample(dashed, label) {
+		var line = {
+			x1: 0, y1: 6, x2: 34, y2: 6,
+			stroke: dashed ? MAP_THEME.radio : MAP_THEME.cable,
+			'stroke-width': 2,
+			fill: 'none'
+		};
+		var svg = svgEl('svg', {
+			'width': 36,
+			'height': 12,
+			'viewBox': '0 0 36 12',
+			'aria-hidden': 'true'
+		});
+		var span;
+
+		if (dashed)
+			line['stroke-dasharray'] = '5 4';
+
+		svg.appendChild(svgEl('line', line));
+		svg.style.display = 'block';
+		svg.style.flex = '0 0 auto';
+		span = E('span', {
+			'style': 'display:inline-flex;align-items:center;gap:8px'
+		}, [ label ]);
+		span.insertBefore(svg, span.firstChild);
+		return span;
+	}
+
+	return E('div', {
+		'style': 'position:absolute;top:10px;left:14px;z-index:2;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;color:' + MAP_THEME.legend + ';font-size:13px;pointer-events:none'
+	}, [
+		sample(false, _('Cable')),
+		sample(true, _('Radio'))
+	]);
+}
+
+function mapZoomButton(label, title, fn) {
+	return E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button',
+		'title': title,
+		'aria-label': title,
+		'style': 'min-width:2.4rem;padding:0 .55rem',
+		'click': function(ev) {
+			ev.preventDefault();
+			fn();
+		}
+	}, label);
+}
+
+function mapApplyCam(world) {
+	if (!world)
+		return;
+
+	world.classList.toggle('roamd-map-detail', mapCam.k >= 1);
+	world.setAttribute('transform',
+		'translate(' + mapCam.x + ' ' + mapCam.y + ') scale(' + mapCam.k + ')');
+}
+
+function mapFitCam(w, h, bounds) {
+	var fit = mapGeomFit(w, h, bounds || { x0: -80, y0: -80, x1: 80, y1: 80 });
+
+	mapCam.k = fit.k;
+	mapCam.x = fit.x;
+	mapCam.y = fit.y;
+	mapCam.w = w;
+	mapCam.h = h;
+}
+
+function bindMapStage(overlay) {
+	var stage = overlay.querySelector('.roamd-map-stage');
+	var svg = overlay.querySelector('.roamd-map-svg');
+	var world = overlay.querySelector('.roamd-map-world');
+	var bounds = overlay._bounds;
+	var scene = overlay._scene;
+	var frames = 0;
+	var animation = null;
+
+	function paint() {
+		var next = mapPaint(scene, overlay._extras);
+		svg.replaceWith(next);
+		svg = next;
+		world = svg.querySelector('.roamd-map-world');
+		bounds = scene.bounds;
+		size();
+	}
+
+	function tick() {
+		animation = null;
+		if (!overlay.isConnected || frames-- <= 0)
+			return;
+		mapFloatStep(scene);
+		paint();
+		animation = requestAnimationFrame(tick);
+	}
+
+	function restart() {
+		frames = mapReduceMotion() ? 1 : 90;
+		if (animation === null)
+			animation = requestAnimationFrame(tick);
+	}
+	var ptr = null;
+
+	if (!stage || !svg || !world)
+		return;
+
+	if (mapObserver) {
+		mapObserver.disconnect();
+		mapObserver = null;
+	}
+
+	function size() {
+		var w = stage.clientWidth;
+		var h = stage.clientHeight;
+
+		if (w < 40 || h < 40)
+			return false;
+
+		svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+		mapCam.w = w;
+		mapCam.h = h;
+		return true;
+	}
+
+	function fit() {
+		if (!size())
+			return;
+
+		mapFitCam(mapCam.w, mapCam.h, bounds);
+		mapApplyCam(world);
+	}
+
+	function zoomAt(factor, cx, cy) {
+		var wx, wy, nk;
+
+		if (!size())
+			return;
+
+		nk = Math.max(0.15, Math.min(4, mapCam.k * factor));
+		wx = (cx - mapCam.x) / mapCam.k;
+		wy = (cy - mapCam.y) / mapCam.k;
+		mapCam.k = nk;
+		mapCam.x = cx - wx * nk;
+		mapCam.y = cy - wy * nk;
+		mapCam.user = true;
+		mapApplyCam(world);
+	}
+
+	overlay._zoom = function(factor) {
+		zoomAt(factor, (stage.clientWidth || 0) / 2, (stage.clientHeight || 0) / 2);
+	};
+	overlay._fit = function() {
+		mapCam.user = false;
+		fit();
+	};
+
+	function nodeKey(target) {
+		var el = target;
+
+		while (el && el !== stage) {
+			if (el.getAttribute && el.getAttribute('data-key'))
+				return el.getAttribute('data-key');
+
+			el = el.parentNode;
+		}
+
+		return '';
+	}
+
+	function onWheel(ev) {
+		ev.preventDefault();
+		zoomAt(ev.deltaY < 0 ? 1.12 : 1 / 1.12,
+			ev.clientX - stage.getBoundingClientRect().left,
+			ev.clientY - stage.getBoundingClientRect().top);
+	}
+
+	try {
+		stage.addEventListener('wheel', onWheel, { passive: false });
+	} catch (e) {
+		stage.addEventListener('wheel', onWheel);
+	}
+
+	stage.addEventListener('pointerdown', function(ev) {
+		if (ev.button != null && ev.button !== 0)
+			return;
+
+		var key = nodeKey(ev.target);
+		var node = scene.byId[key];
+		ptr = {
+			node: node,
+			nx: node ? node.x : 0,
+			ny: node ? node.y : 0,
+			id: ev.pointerId,
+			x: ev.clientX,
+			y: ev.clientY,
+			ox: mapCam.x,
+			oy: mapCam.y,
+			moved: false,
+			key: nodeKey(ev.target)
+		};
+		stage.style.cursor = 'grabbing';
+
+		try {
+			stage.setPointerCapture(ev.pointerId);
+		} catch (e) {}
+	});
+
+	stage.addEventListener('pointermove', function(ev) {
+		var dx, dy;
+
+		if (!ptr || ev.pointerId !== ptr.id)
+			return;
+
+		dx = ev.clientX - ptr.x;
+		dy = ev.clientY - ptr.y;
+
+		if (!ptr.moved && dx * dx + dy * dy < 36)
+			return;
+
+		ptr.moved = true;
+		mapCam.user = true;
+		if (ptr.node) {
+			mapDragging = true;
+			ptr.node.fixed = true;
+			ptr.node.x = ptr.nx + dx / mapCam.k;
+			ptr.node.y = ptr.ny + dy / mapCam.k;
+			mapFloatGeometry(scene);
+			paint();
+			restart();
+			return;
+		}
+		mapCam.x = ptr.ox + dx;
+		mapCam.y = ptr.oy + dy;
+		mapApplyCam(world);
+	});
+
+	function endPtr(ev) {
+		var key, moved;
+
+		if (!ptr || (ev && ev.pointerId !== ptr.id))
+			return;
+
+		key = ptr.key;
+		moved = ptr.moved;
+		ptr = null;
+		mapDragging = false;
+		stage.style.cursor = 'grab';
+
+		if (!moved && key && ev.type === 'pointerup')
+			activateNode(key);
+	}
+
+	function activateNode(key) {
+		var extra = overlay._extras[key];
+
+		if (!extra)
+			return;
+
+		if (extra.kind === 'controller')
+			controllerDialog(overlay._state);
+		else if (extra.member)
+			nodeDialog(extra.member, overlay._state, refreshNodes);
+		else if (extra.kind === 'client' && mapClientCache) {
+			var cache = mapClientCache;
+			var client = cache.clients.find(function(c) {
+				return c && c.mac && 'c:' + c.mac.toLowerCase() === key;
+			});
+
+			if (client)
+				clientDialog(client, cache.hints, cache.ov, clientNodeChoices(overlay._state), function() {
+					return Promise.resolve(refreshClients()).then(ensureMapClients);
+				});
+		}
+	}
+
+	stage.addEventListener('pointerup', endPtr);
+	stage.addEventListener('pointercancel', endPtr);
+	stage.addEventListener('keydown', function(ev) {
+		var key = nodeKey(ev.target);
+
+		if (key && (ev.key === 'Enter' || ev.key === ' ')) {
+			ev.preventDefault();
+			activateNode(key);
+		}
+	});
+
+	if (typeof ResizeObserver !== 'undefined') {
+		mapObserver = new ResizeObserver(function() {
+			if (!size())
+				return;
+
+			if (!mapCam.user)
+				fit();
+			else
+				mapApplyCam(world);
+		});
+		mapObserver.observe(stage);
+	}
+
+	if (overlay._newTopology)
+		restart();
+
+	if (size()) {
+		if (!mapCam.user)
+			fit();
+		else
+			mapApplyCam(world);
+	}
+}
+
+function mapFloatScene(scene) {
+	var byId = {};
+	scene.nodes.forEach(function(node) {
+		var saved = mapPositions[node.id];
+		node.labelOffset = node.label ? {
+			x: node.label.x - node.x, y: node.label.y - node.y
+		} : null;
+		if (saved) {
+			node.x = saved.x;
+			node.y = saved.y;
+			node.fixed = saved.fixed;
+		}
+		node.vx = 0;
+		node.vy = 0;
+		byId[node.id] = node;
+	});
+	scene.byId = byId;
+	mapFloatGeometry(scene);
+}
+
+function mapFloatGeometry(scene) {
+	scene.nodes.forEach(function(node) {
+		if (node.label && node.labelOffset) {
+			var x = node.x + node.labelOffset.x;
+			var y = node.y + node.labelOffset.y;
+			var dx = x - node.label.x, dy = y - node.label.y;
+			node.label.x = x;
+			node.label.y = y;
+			node.label.x0 += dx;
+			node.label.x1 += dx;
+			node.label.y0 += dy;
+			node.label.y1 += dy;
+		}
+		mapPositions[node.id] = { x: node.x, y: node.y, fixed: !!node.fixed };
+	});
+	scene.edges.forEach(function(edge) {
+		var from = scene.byId[edge.from], to = scene.byId[edge.to];
+		var dx = to.x - from.x, dy = to.y - from.y;
+		var distance = Math.sqrt(dx * dx + dy * dy) || 1;
+		edge.x1 = from.x + dx / distance * (from.r + 3);
+		edge.y1 = from.y + dy / distance * (from.r + 3);
+		edge.x2 = to.x - dx / distance * (to.r + 4);
+		edge.y2 = to.y - dy / distance * (to.r + 4);
+		edge.lx = (edge.x1 + edge.x2) / 2 - dy / distance * 12;
+		edge.ly = (edge.y1 + edge.y2) / 2 + dx / distance * 12;
+	});
+	mapFloatLabels(scene);
+	var xs = [], ys = [];
+	scene.nodes.forEach(function(node) {
+		xs.push(node.x - 30, node.x + 30);
+		ys.push(node.y - 30, node.y + 30);
+		if (node.label) {
+			xs.push(node.label.x0, node.label.x1);
+			ys.push(node.label.y0, node.label.y1);
+		}
+	});
+	scene.edges.forEach(function(edge) {
+		if (edge.metric) {
+			var half = mapGeomTextWidth(edge.metric, 11) / 2 + 6;
+			xs.push(edge.lx - half, edge.lx + half);
+			ys.push(edge.ly - 12, edge.ly + 4);
+		}
+	});
+	if (xs.length)
+		scene.bounds = { x0: Math.min.apply(null, xs), x1: Math.max.apply(null, xs),
+			y0: Math.min.apply(null, ys), y1: Math.max.apply(null, ys) };
+}
+
+function mapFloatLabels(scene) {
+	var occupied = scene.nodes.map(function(node) {
+		return { x0: node.x - node.r - 12, x1: node.x + node.r + 12,
+			y0: node.y - node.r - 12, y1: node.y + node.r + 12 };
+	});
+
+	function overlaps(box) {
+		return occupied.some(function(other) {
+			return box.x0 < other.x1 + 5 && box.x1 > other.x0 - 5 &&
+				box.y0 < other.y1 + 5 && box.y1 > other.y0 - 5;
+		});
+	}
+
+	scene.nodes.forEach(function(node) {
+		if (!node.label)
+			return;
+		var label = node.label;
+		var width = label.x1 - label.x0;
+		var height = label.y1 - label.y0;
+		var box;
+
+		for (var ring = 0; ring < 60; ring++) {
+			var distance = node.r + 20 + ring * 10;
+			var candidates = [
+				{ x: node.x, y: node.y - distance - height / 2 },
+				{ x: node.x, y: node.y + distance + height / 2 },
+				{ x: node.x + distance + width / 2, y: node.y },
+				{ x: node.x - distance - width / 2, y: node.y }
+			];
+			for (var i = 0; i < candidates.length; i++) {
+				var center = candidates[i];
+				box = { x0: center.x - width / 2, x1: center.x + width / 2,
+					y0: center.y - height / 2, y1: center.y + height / 2 };
+				if (!overlaps(box))
+					break;
+			}
+			if (!overlaps(box))
+				break;
+		}
+		label.x = (box.x0 + box.x1) / 2;
+		label.y = box.y0 + label.lines[0].size;
+		label.anchor = 'middle';
+		label.x0 = box.x0;
+		label.x1 = box.x1;
+		label.y0 = box.y0;
+		label.y1 = box.y1;
+		occupied.push(box);
+	});
+
+	scene.edges.forEach(function(edge) {
+		if (!edge.metric)
+			return;
+		var width = mapGeomTextWidth(edge.metric, 11) + 12;
+		var dx = edge.x2 - edge.x1, dy = edge.y2 - edge.y1;
+		var length = Math.sqrt(dx * dx + dy * dy) || 1;
+		var box;
+		for (var i = 0; i < 100; i++) {
+			var fraction = [ .5, .35, .65, .2, .8 ][i % 5];
+			var offset = (12 + Math.floor(i / 10) * 18) * (i % 10 < 5 ? 1 : -1);
+			edge.lx = edge.x1 + dx * fraction - dy / length * offset;
+			edge.ly = edge.y1 + dy * fraction + dx / length * offset;
+			box = { x0: edge.lx - width / 2, x1: edge.lx + width / 2,
+				y0: edge.ly - 12, y1: edge.ly + 4 };
+			if (!overlaps(box))
+				break;
+		}
+		occupied.push(box);
+	});
+}
+
+function mapFloatStep(scene) {
+	var nodes = scene.nodes;
+	nodes.forEach(function(node, i) {
+		for (var j = i + 1; j < nodes.length; j++) {
+			var other = nodes[j];
+			var dx = other.x - node.x, dy = other.y - node.y;
+			var distance = Math.sqrt(dx * dx + dy * dy);
+			if (distance < 1) { dx = 1; dy = 1; distance = Math.sqrt(2); }
+			var clearance = 125;
+			if (node.label && other.label)
+				clearance = Math.max(125, Math.min(260,
+					(node.label.x1 - node.label.x0 + other.label.x1 - other.label.x0) / 2 + 25));
+			var force = Math.min(12, 1800 / (distance * distance) +
+				Math.max(0, clearance - distance) * .08);
+			node.vx -= dx / distance * force;
+			node.vy -= dy / distance * force;
+			other.vx += dx / distance * force;
+			other.vy += dy / distance * force;
+		}
+	});
+	scene.edges.forEach(function(edge) {
+		var from = scene.byId[edge.from], to = scene.byId[edge.to];
+		var dx = to.x - from.x, dy = to.y - from.y;
+		var distance = Math.sqrt(dx * dx + dy * dy) || 1;
+		var force = (distance - (to.kind === 'client' ? 220 : 330)) * .012;
+		from.vx += dx / distance * force;
+		from.vy += dy / distance * force;
+		to.vx -= dx / distance * force;
+		to.vy -= dy / distance * force;
+	});
+	nodes.forEach(function(node) {
+		node.vx = (node.vx - node.x * .0008) * .72;
+		node.vy = (node.vy - node.y * .0008) * .72;
+		if (!node.fixed) {
+			node.x += node.vx;
+			node.y += node.vy;
+		}
+	});
+	mapFloatGeometry(scene);
+}
+
+function scheduleMapBind(overlay) {
+	var seq = ++mapBindSeq;
+
+	setTimeout(function() {
+		var live;
+
+		if (seq !== mapBindSeq)
+			return;
+
+		live = document.getElementById('roamd-map-overlay');
+
+		if (live)
+			bindMapStage(live);
+	}, 0);
+}
+
+function mapPaint(scene, extras) {
+	var bounds = scene.bounds;
+	var width = mapCam.w || 800;
+	var height = mapCam.h || 600;
+	var svg, defs, world, motion;
+	var nodeGroups = [];
+	var edgeGroups = [];
+	var hovered = '', focused = '';
+
+	function highlightBranch() {
+		var key = hovered || focused;
+		var related = new Set([key]);
+
+		edgeGroups.forEach(function(group) {
+			var edge = group.edge;
+			var active = edge.from === key || edge.to === key;
+
+			if (active) {
+				related.add(edge.from);
+				related.add(edge.to);
+			}
+
+			group.el.classList.toggle('roamd-map-muted', !!key && !active);
+			group.el.classList.toggle('roamd-map-highlight', active);
+		});
+
+		nodeGroups.forEach(function(group) {
+			group.el.classList.toggle('roamd-map-muted', !!key && !related.has(group.id));
+		});
+	}
+
+	if (!mapCam.user && mapCam.w && mapCam.h)
+		mapFitCam(width, height, bounds);
+
+	motion = !mapReduceMotion();
+	svg = svgEl('svg', {
+		'class': 'roamd-map-svg',
+		'width': '100%',
+		'height': '100%',
+		'viewBox': '0 0 ' + width + ' ' + height,
+		'role': 'group',
+		'aria-label': _('Map'),
+		'style': 'position:absolute;inset:0;display:block;touch-action:none'
+	});
+	defs = svgEl('defs', {});
+	defs.appendChild(svgEl('marker', {
+		'id': 'roamd-arrow-cable',
+		'viewBox': '0 0 8 8',
+		'markerWidth': 9,
+		'markerHeight': 9,
+		'refX': 6,
+		'refY': 4,
+		'orient': 'auto',
+		'markerUnits': 'userSpaceOnUse'
+	}, [ svgEl('path', { d: 'M0,1 L7,4 L0,7 Z', fill: MAP_THEME.cable }) ]));
+	defs.appendChild(svgEl('marker', {
+		'id': 'roamd-arrow-radio',
+		'viewBox': '0 0 8 8',
+		'markerWidth': 9,
+		'markerHeight': 9,
+		'refX': 6,
+		'refY': 4,
+		'orient': 'auto',
+		'markerUnits': 'userSpaceOnUse'
+	}, [ svgEl('path', { d: 'M0,1 L7,4 L0,7 Z', fill: MAP_THEME.radio }) ]));
+	svg.appendChild(defs);
+	world = svgEl('g', { 'class': 'roamd-map-world' });
+	mapApplyCam(world);
+
+	scene.edges.forEach(function(edge) {
+		var radio = edge.kind === 'wifi';
+		var stroke = radio ? MAP_THEME.radio : MAP_THEME.cable;
+		var line = {
+			x1: Math.round(edge.x1 * 10) / 10,
+			y1: Math.round(edge.y1 * 10) / 10,
+			x2: Math.round(edge.x2 * 10) / 10,
+			y2: Math.round(edge.y2 * 10) / 10,
+			fill: 'none',
+			stroke: stroke,
+			'stroke-width': 1.6,
+			'stroke-linecap': 'butt',
+			'vector-effect': 'non-scaling-stroke',
+			'marker-end': radio ? 'url(#roamd-arrow-radio)' : 'url(#roamd-arrow-cable)',
+			'pointer-events': 'none'
+		};
+		var textFill = MAP_THEME.metric;
+		var group = svgEl('g', { 'class': 'roamd-map-connection' });
+
+		edgeGroups.push({ edge: edge, el: group });
+		world.appendChild(group);
+
+		if (radio)
+			line['stroke-dasharray'] = '6 5';
+
+		if (edge.metricKind === 'dbm')
+			textFill = MAP_THEME.metricRadio;
+		else if (edge.metricKind === 'speed')
+			textFill = MAP_THEME.speed;
+
+		group.appendChild(svgEl('line', line));
+
+		if (edge.metric) {
+			group.appendChild(svgEl('text', {
+				x: Math.round(edge.lx),
+				y: Math.round(edge.ly),
+				'text-anchor': 'middle',
+				fill: textFill,
+				stroke: MAP_THEME.bg,
+				'stroke-width': 4,
+				'paint-order': 'stroke',
+				'font-size': 11,
+				'font-family': 'sans-serif',
+				'pointer-events': 'none'
+			}, [ edge.metric ]));
+		}
+
+		if (edge.active && motion) {
+			var dot = svgEl('circle', {
+				r: 2.5,
+				fill: MAP_THEME.dot,
+				stroke: 'none',
+				'pointer-events': 'none'
+			});
+
+			dot.appendChild(svgEl('animate', {
+				attributeName: 'cx',
+				values: line.x1 + ';' + line.x2,
+				dur: '1.6s',
+				repeatCount: 'indefinite'
+			}));
+			dot.appendChild(svgEl('animate', {
+				attributeName: 'cy',
+				values: line.y1 + ';' + line.y2,
+				dur: '1.6s',
+				repeatCount: 'indefinite'
+			}));
+			group.appendChild(dot);
+		}
+	});
+
+	scene.nodes.forEach(function(spec) {
+		var fill = MAP_THEME.node;
+		var stroke = MAP_THEME.nodeStroke;
+		var halo = MAP_THEME.haloN;
+		var g, hit;
+
+		if (spec.kind === 'controller') {
+			fill = MAP_THEME.star;
+			stroke = MAP_THEME.starStroke;
+			halo = MAP_THEME.haloC;
+		} else if (spec.kind === 'client') {
+			fill = spec.unknown ? MAP_THEME.unknown : MAP_THEME.client;
+			stroke = MAP_THEME.clientStroke;
+			halo = MAP_THEME.haloK;
+		}
+
+		if (!spec.online && !spec.unknown) {
+			fill = MAP_THEME.bg;
+			stroke = MAP_THEME.off;
+		}
+
+		g = svgEl('g', {
+			'class': 'roamd-map-node',
+			'data-key': spec.id,
+			'role': extras[spec.id].actionable ? 'button' : null,
+			'tabindex': extras[spec.id].actionable ? 0 : null,
+			'aria-label': extras[spec.id].actionable ? extras[spec.id].tip : null,
+			'style': extras[spec.id].actionable ? 'cursor:pointer' : null
+		});
+		nodeGroups.push({ id: spec.id, el: g });
+		g.addEventListener('pointerenter', function(ev) {
+			if (ev.pointerType !== 'touch') {
+				hovered = spec.id;
+				highlightBranch();
+			}
+		});
+		g.addEventListener('pointerleave', function() {
+			if (hovered === spec.id) {
+				hovered = '';
+				highlightBranch();
+			}
+		});
+		g.addEventListener('focus', function() {
+			focused = spec.id;
+			highlightBranch();
+		});
+		g.addEventListener('blur', function() {
+			focused = '';
+			highlightBranch();
+		});
+
+		g.appendChild(svgEl('title', {}, [ (extras[spec.id] && extras[spec.id].tip) || spec.name || spec.mac || spec.id ]));
+		halo = svgEl('circle', {
+			cx: Math.round(spec.x),
+			cy: Math.round(spec.y),
+			r: spec.r + 8,
+			fill: halo,
+			stroke: 'none'
+		});
+
+		if (spec.active && motion) {
+			halo.appendChild(svgEl('animate', {
+				attributeName: 'opacity',
+				values: '0.45;1;0.45',
+				dur: '1.8s',
+				repeatCount: 'indefinite'
+			}));
+		}
+
+		g.appendChild(halo);
+
+		if (spec.kind === 'controller')
+			g.appendChild(svgEl('polygon', {
+				points: mapGeomStar(spec.x, spec.y, spec.r, spec.r * 0.42, 5),
+				fill: fill,
+				stroke: stroke,
+				'stroke-width': 1
+			}));
+		else if (spec.kind === 'node')
+			g.appendChild(svgEl('rect', {
+				x: Math.round(spec.x) - spec.r * 0.75,
+				y: Math.round(spec.y) - spec.r * 0.75,
+				width: spec.r * 1.5,
+				height: spec.r * 1.5,
+				rx: 4,
+				fill: fill,
+				stroke: stroke,
+				'stroke-width': 1.5
+			}));
+		else
+			g.appendChild(svgEl('circle', {
+				cx: Math.round(spec.x),
+				cy: Math.round(spec.y),
+				r: spec.r,
+				fill: fill,
+				stroke: stroke,
+				'stroke-width': 1.25
+			}));
+
+		(function drawLabel() {
+			var label = spec.label;
+			var text;
+
+			if (!label)
+				return;
+
+			text = svgEl('text', {
+				x: Math.round(label.x),
+				y: Math.round(label.y),
+				'text-anchor': label.anchor || 'middle',
+				stroke: MAP_THEME.bg,
+				'stroke-width': 3,
+				'stroke-linejoin': 'round',
+				'paint-order': 'stroke',
+				'font-family': 'sans-serif'
+			});
+			(label.lines || []).forEach(function(line, i) {
+				text.appendChild(svgEl('tspan', {
+					x: Math.round(label.x),
+					dy: i ? (label.lines[i - 1].size + 3) : 0,
+					'class': line.secondary ? 'roamd-map-secondary' : null,
+					'font-size': line.size,
+					'font-weight': line.weight || 400,
+					fill: line.fill
+				}, [ line.text ]));
+			});
+			g.appendChild(text);
+		})();
+
+		hit = Math.max(spec.r + 10, 16);
+		g.appendChild(svgEl('circle', {
+			cx: Math.round(spec.x),
+			cy: Math.round(spec.y),
+			r: hit,
+			fill: 'transparent',
+			stroke: 'none'
+		}));
+		world.appendChild(g);
+	});
+
+	svg.appendChild(world);
+	return svg;
+}
+
+function renderMeshMap(state, chrome) {
+	var show = !!(mapShowClients && mapClientCache && !mapClientCache.failed);
+	var graph = meshMapGraph(state);
+	var byNode = show ? mapClientsByNode(state) : {};
+	var hints = (mapClientCache && mapClientCache.hints) || {};
+	var ov = (mapClientCache && mapClientCache.ov) || {};
+	var self = state.self || {};
+	var motion = mapRecentMotion(state);
+	var items = [];
+	var extras = {};
+	var known = {};
+	var scene, sig, overlay, stage, bar;
+
+	chrome = chrome || {};
+
+	items.push({
+		id: 'controller',
+		kind: 'controller',
+		parent: '',
+		name: state.controller_name || self.hostname || _('This device'),
+		mac: self.mac || '',
+		online: true,
+		unknown: false,
+		link: '',
+		metric: '',
+		metricKind: '',
+		active: mapBridgeActive(self) || !!motion.nodes.controller
+	});
+	extras.controller = {
+		kind: 'controller',
+		actionable: true,
+		tip: items[0].name
+	};
+	known.controller = true;
+
+	(state.members || []).forEach(function(m) {
+		var orphan, speed, parent, link, dbm, metric, kind;
+
+		if (!m || !m.id || m.id === 'controller')
+			return;
+
+		orphan = (graph.orphans || []).indexOf(m.id) >= 0;
+		parent = orphan ? '' : (graph.parentOf[m.id] || '');
+		link = orphan ? '' : (m.connection === 'wifi' ? 'wifi' : (m.connection === 'wired' ? 'wired' : ''));
+		dbm = link === 'wifi' ? mapUplinkRssi(m) : null;
+		speed = mapBridgeSpeed(m);
+		metric = [ link ? mapEdgeMetric(link, dbm) : '', speed ].filter(Boolean).join(' · ');
+		kind = speed ? 'speed' : (dbm ? 'dbm' : '');
+		items.push({
+			id: m.id,
+			kind: 'node',
+			parent: parent,
+			name: m.name || m.hostname || m.id,
+			mac: m.mac || '',
+			online: !!m.online,
+			unknown: false,
+			link: link,
+			metric: metric,
+			metricKind: kind,
+			active: mapBridgeActive(m) || !!motion.nodes[m.id]
+		});
+		extras[m.id] = {
+			kind: 'node',
+			member: m,
+			actionable: true,
+			tip: (m.name || m.hostname || m.id) + (speed ? ' · ' + speed : '')
+		};
+		known[m.id] = true;
+	});
+
+	if (show) {
+		Object.keys(byNode).forEach(function(pid) {
+			if (known[pid])
+				return;
+
+			items.push({
+				id: pid,
+				kind: 'node',
+				parent: '',
+				name: pid,
+				mac: '',
+				online: true,
+				unknown: false,
+				link: '',
+				metric: '',
+				metricKind: '',
+				active: !!motion.nodes[pid]
+			});
+			extras[pid] = { kind: 'node', tip: pid };
+			known[pid] = true;
+		});
+
+		Object.keys(byNode).forEach(function(pid) {
+			(byNode[pid] || []).forEach(function(c) {
+				var parts = mapClientParts(c, hints, ov);
+				var link = c.wired ? 'wired' : 'wifi';
+				var dbm = link === 'wifi' ? mapClientRssi(c) : null;
+				var speed = mapClientSpeed(c.mac);
+				var parent = known[pid] ? pid : 'controller';
+				var macKey = String(c.mac || '').toLowerCase();
+				var id = 'c:' + macKey;
+
+				items.push({
+					id: id,
+					kind: 'client',
+					parent: parent,
+					name: parts.name,
+					mac: c.mac || '',
+					online: c.state !== 'unknown',
+					unknown: c.state === 'unknown',
+					link: link,
+					metric: [ mapEdgeMetric(link, dbm), speed ].filter(Boolean).join(' · '),
+					metricKind: speed ? 'speed' : (dbm ? 'dbm' : ''),
+					active: !!mapLive.macs[macKey] || !!motion.macs[macKey]
+				});
+				extras[id] = {
+					kind: 'client',
+					actionable: true,
+					tip: parts.name ? '%s (%s)'.format(parts.name, c.mac) : (c.mac || '')
+				};
+			});
+		});
+	}
+
+	scene = mapGeomLayout(items);
+	mapFloatScene(scene);
+	sig = items.map(function(it) {
+		return [ it.id, it.parent, it.kind, it.name, it.mac, it.link ].join(':');
+	}).join('|');
+
+	if (mapCam.sig !== sig) {
+		mapCam.sig = sig;
+		scene.newTopology = true;
+		mapCam.user = false;
+	}
+
+	if (chrome.addButton && chrome.addButton.style)
+		chrome.addButton.style.marginLeft = 'auto';
+
+	bar = E('div', {
+		'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:8px 12px;background:var(--background-color-high, Canvas);color:var(--text-color-high, CanvasText);border-bottom:1px solid var(--border-color-medium, #767676)'
+	}, [
+		chrome.lead || '',
+		nodesViewSwitch(),
+		mapClientSwitch(),
+		mapClientStatus(),
+		mapZoomButton('+', _('Zoom in'), function() {
+			var live = document.getElementById('roamd-map-overlay');
+
+			if (live && live._zoom)
+				live._zoom(1.2);
+		}),
+		mapZoomButton('−', _('Zoom out'), function() {
+			var live = document.getElementById('roamd-map-overlay');
+
+			if (live && live._zoom)
+				live._zoom(1 / 1.2);
+		}),
+		mapZoomButton(_('Show all'), _('Show all'), function() {
+			var live = document.getElementById('roamd-map-overlay');
+
+			if (live && live._fit)
+				live._fit();
+		}),
+		mapZoomButton(_('Reset layout'), _('Reset layout'), function() {
+			mapPositions = {};
+			mapCam.sig = null;
+			mapCam.user = false;
+			replaceNodes(meshViewState);
+		}),
+		chrome.addButton || ''
+	]);
+
+	stage = E('div', {
+		'class': 'roamd-map-stage',
+		'style': 'position:relative;height:clamp(22rem, 76vh, 58rem);background-color:' + MAP_THEME.bg + ';background-image:radial-gradient(' + MAP_THEME.grid + ' 1px, transparent 1px);background-size:24px 24px;overflow:hidden;touch-action:none;cursor:grab;user-select:none'
+	}, [
+		mapLegend(),
+		mapPaint(scene, extras)
+	]);
+
+	overlay = E('div', {
+		'id': 'roamd-map-overlay',
+		'style': 'border:1px solid var(--border-color-medium, #767676);border-radius:6px;overflow:hidden'
+	}, [
+		E('style', {}, mapOverlayCss()),
+		chrome.deps || '',
+		chrome.running || '',
+		bar,
+		stage
+	]);
+	overlay._scene = scene;
+	overlay._newTopology = scene.newTopology;
+	overlay._bounds = scene.bounds;
+	overlay._extras = extras;
+	overlay._state = state;
+	scheduleMapBind(overlay);
+	return overlay;
+}
+
+function mapClientParts(c, hints, ov) {
+	var name = '';
+
+	if (c && c.mac) {
+		try {
+			name = common.clientLabel(hints || {}, ov || {}, c.mac) || '';
+		} catch (e) {}
+	}
+
+	if (!name && c && c.host)
+		name = usableClientName(c.host, c.mac);
+	else
+		name = usableClientName(name, c && c.mac);
+
+	return { name: name || '', mac: (c && c.mac) || '' };
+}
+
+function mapOverlayCss() {
+	var light = '' +
+		'--roamd-map-bg:#f6f8fc;' +
+		'--roamd-map-grid:#ccd5e3;' +
+		'--roamd-map-star:#be3549;' +
+		'--roamd-map-starstroke:#7b1d31;' +
+		'--roamd-map-node:#2474b2;' +
+		'--roamd-map-nodestroke:#174872;' +
+		'--roamd-map-client:#548025;' +
+		'--roamd-map-clientstroke:#335215;' +
+		'--roamd-map-unknown:#a76118;' +
+		'--roamd-map-off:#64748b;' +
+		'--roamd-map-cable:#536880;' +
+		'--roamd-map-radio:#a15a16;' +
+		'--roamd-map-label:#172439;' +
+		'--roamd-map-mac:#465870;' +
+		'--roamd-map-metric:#465870;' +
+		'--roamd-map-metricradio:#805019;' +
+		'--roamd-map-speed:#245476;' +
+		'--roamd-map-legend:#34465d;' +
+		'--roamd-map-dot:#172439;' +
+		'--roamd-map-haloc:rgba(190,53,73,0.16);' +
+		'--roamd-map-halon:rgba(36,116,178,0.16);' +
+		'--roamd-map-halok:rgba(84,128,37,0.14);';
+
+	return ':root[data-darkmode="false"] .roamd-map-stage{' + light + '}' +
+		'@media (prefers-color-scheme: light){:root:not([data-darkmode]) .roamd-map-stage{' + light + '}}' +
+		'.roamd-map-world .roamd-map-muted{opacity:.32}' +
+		'.roamd-map-highlight>line{stroke-width:2.6px}' +
+		'.roamd-map-world:not(.roamd-map-detail) .roamd-map-secondary{opacity:0;pointer-events:none}' +
+		'.roamd-map-world .roamd-map-node:hover .roamd-map-secondary,.roamd-map-world .roamd-map-node:focus .roamd-map-secondary{opacity:1}' +
+		'#roamd-map-overlay .roamd-switch{display:inline-flex;padding:2px;border:1px solid #ccc;border-radius:999px;background:#f2f2f2}' +
+		'#roamd-map-overlay .roamd-switch-opt{position:relative;margin:0;cursor:pointer}' +
+		'#roamd-map-overlay .roamd-switch-opt input{position:absolute;opacity:0;width:1px;height:1px}' +
+		'#roamd-map-overlay .roamd-switch-opt span{display:block;padding:.18rem .85rem;border-radius:999px;line-height:1.35;color:#222}' +
+		'#roamd-map-overlay .roamd-switch-opt input:checked+span{background:#1f7a34;color:#fff;font-weight:600}' +
+		'#roamd-map-overlay .roamd-switch-check{position:relative;display:inline-flex;align-items:center;gap:.45rem;margin:0;cursor:pointer;font-weight:600}' +
+		'#roamd-map-overlay .roamd-switch-check input{position:absolute;opacity:0;width:1px;height:1px}' +
+		'#roamd-map-overlay .roamd-switch-ui{display:inline-block;width:2.15rem;height:1.22rem;border-radius:999px;background:#c5c5c5;position:relative;flex:0 0 auto}' +
+		'#roamd-map-overlay .roamd-switch-ui::after{content:"";position:absolute;top:.13rem;left:.13rem;width:.96rem;height:.96rem;border-radius:50%;background:#fff}' +
+		'#roamd-map-overlay .roamd-switch-check input:checked+.roamd-switch-ui{background:#1f7a34}' +
+		'#roamd-map-overlay .roamd-switch-check input:checked+.roamd-switch-ui::after{left:1.05rem}';
+}
+
+function preferText(pref) {
+	if (pref === '2' || pref === '2.4' || pref === 'low')
+		return _('2.4 GHz');
+	if (pref === '5' || pref === 'high')
+		return _('5 GHz');
+	if (pref === '6')
+		return _('6 GHz');
+
+	return _('No preference');
+}
+
+function summaryStat(label, value) {
+	return E('div', { 'class': 'roamd-stat' }, [
+		E('span', { 'class': 'roamd-k' }, label),
+		E('span', { 'class': 'roamd-v' }, value)
+	]);
+}
+
+function statusMark(online) {
+	return E('span', {
+		'class': online ? 'roamd-state roamd-state-ok' : 'roamd-state roamd-state-off'
+	}, online ? _('online') : _('offline'));
+}
+
+function roamingValue(m) {
+	var issues;
+
+	if (!m.online)
+		return '—';
+
+	if (!m.consistency || m.consistency === 'ok')
+		return E('span', { 'class': 'roamd-state roamd-state-ok' }, _('works'));
+
+	issues = (m.issues || []).map(function(i) { return ISSUE_TEXT[i] || i; }).join(', ');
+
+	if (m.consistency === 'broken')
+		return E('span', { 'class': 'roamd-state roamd-state-bad', 'title': issues }, _('roaming broken'));
+
+	return E('span', { 'class': 'roamd-state roamd-state-warn', 'title': issues }, _('roaming degraded'));
+}
+
+function formatMbps(kbps) {
+	var mb = Number(kbps) / 1000;
+
+	if (!isFinite(mb) || mb < 0)
+		return '0.0';
+
+	if (mb >= 100)
+		return String(Math.round(mb));
+
+	return (Math.round(mb * 10) / 10).toFixed(1);
+}
+
+/* rx_kbps and tx_kbps are the live br-lan rate. Absent until the daemon has two samples. */
+function throughputValue(src, online) {
+	if (online === false || !src || src.rx_kbps == null || src.tx_kbps == null)
+		return '—';
+
+	return '↓ %s  ↑ %s %s'.format(
+		formatMbps(src.rx_kbps), formatMbps(src.tx_kbps), _('Mbit/s'));
+}
+
+function memberCard(m, state) {
+	var online = !!m.online;
+	var action = E('button', {
+		'class': 'btn cbi-button',
+		'click': function() { nodeDialog(m, state, refreshNodes); }
+	}, readOnly ? _('Details') : _('Settings'));
+	var pills = [ E('span', { 'class': 'roamd-pill' }, _('node')) ];
+
+	if (m.update_available)
+		pills.push(E('span', { 'class': 'roamd-pill roamd-pill-warn' }, _('update available')));
+
+	if (m.seg_issue)
+		pills.push(E('span', { 'class': 'roamd-pill roamd-pill-warn' }, m.seg_issue));
+
+	return E('article', { 'class': 'roamd-card roamd-node-card' + (online ? '' : ' roamd-card-off') }, [
+		E('div', { 'class': 'roamd-card-head' }, [
+			E('div', { 'class': 'roamd-card-id' }, [
+				nameCell(m),
+				E('div', { 'class': 'roamd-pills' }, pills)
+			]),
+			statusMark(online)
+		]),
+		common.facts([
+			[ _('Client count'), clientCountLink(m.id, m.client_count) ],
+			[ _('Throughput'), throughputValue(m, online) ],
+			[ _('Uptime'), m.uptime ? '%t'.format(m.uptime) : '—' ],
+			[ _('Via'), (function() {
+				var via = viaLabel(m, state);
+				return (!via || via === '-') ? '—' : via;
+			})() ],
+			[ _('Connection'), connectionCell(m) ],
+			[ _('Roaming'), roamingValue(m) ]
+		]),
+		E('div', { 'class': 'roamd-card-actions' }, action)
+	]);
+}
+
+function clientCountLink(id, count) {
+	return E('button', {
+		'class': 'roamd-link',
+		'click': function(ev) {
+			ev.preventDefault();
+			openClients(id);
+		}
+	}, String(count || 0));
 }
 
 function connectionCell(m) {
 	if (m.connection !== 'wifi')
 		return m.connection === 'wired' ? _('Cable') : '-';
 
-	var head = m.uplink_band
+	var dbm = m.uplink_signal ? common.signed(m.uplink_signal) : 0;
+	var label = m.uplink_band
 		? '%s %s'.format(_('Wi-Fi'), common.bandLabel(m.uplink_band))
 		: _('Wi-Fi');
-
-	if (m.uplink_signal)
-		head = '%s: %d %s'.format(head, m.uplink_signal, _('dBm'));
+	var head = dbm
+		? E('span', {}, [ label + ': ', common.dbmText(m.uplink_signal, { serving: true }) ])
+		: label;
 
 	var parts = [];
 
@@ -669,7 +3211,7 @@ function connectionCell(m) {
 	if (m.uplink_width)
 		parts.push('%d %s'.format(m.uplink_width, _('MHz')));
 
-	return E('div', { 'style': 'white-space:nowrap' }, [
+	return E('div', {}, [
 		E('div', {}, head),
 		common.note(parts.join(' '))
 	]);
@@ -688,6 +3230,7 @@ function controllerDialog(state) {
 	var info = [
 		infoRow(_('Role'), _('controller')),
 		infoRow(_('Clients'), String(state.controller_clients || 0)),
+		infoRow(_('Throughput'), throughputValue(self, true)),
 		infoRow(_('Nodes'), String(counts.nodes || 0)),
 		infoRow(_('Uptime'), self.uptime ? '%t'.format(self.uptime) : '—'),
 		infoRow(_('IP address'), self.addr || '—'),
@@ -720,7 +3263,7 @@ function controllerDialog(state) {
 			E('button', { 'class': 'btn cbi-button-positive', 'click': save }, _('Save'))
 		];
 
-	ui.showModal(state.controller_name || self.hostname || _('This device'), [
+	common.showModal(state.controller_name || self.hostname || _('This device'), [
 		E('h4', {}, _('Basic settings')),
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Controller name')),
@@ -732,19 +3275,83 @@ function controllerDialog(state) {
 	]);
 }
 
-function controllerRow(state) {
+function controllerRoamingValue(status) {
+	function value(text, style, detail) {
+		return E('span', { 'class': 'roamd-state ' + style, 'title': detail || text }, text);
+	}
+
+	if (!status || typeof status.enabled !== 'boolean')
+		return value(_('Roaming status unavailable'), 'roamd-state-warn');
+	if (!status.enabled)
+		return value(_('Roaming disabled'), 'roamd-state-off');
+
+	var interfaces = Object.keys(status.interfaces || {}).map(function(name) {
+		return { name: name, iface: status.interfaces[name] };
+	}).filter(function(entry) { return entry.iface.active && entry.iface.managed; });
+
+	if (!interfaces.length)
+		return value(_('No active roaming interfaces'), 'roamd-state-warn');
+
+	var broken = false, unknown = false, details = [];
+	interfaces.forEach(function(entry) {
+		var roaming = entry.iface.roaming;
+		if (!roaming || ['ok', 'degraded', 'broken'].indexOf(roaming.state) < 0) {
+			unknown = true;
+			return;
+		}
+		broken = broken || roaming.state === 'broken';
+		if (roaming.state !== 'ok')
+			details.push(entry.name + ': ' + (roaming.issues || []).map(function(issue) {
+				return CONTROLLER_ISSUE_TEXT[issue] || ISSUE_TEXT[issue] || issue;
+			}).join(', '));
+	});
+
+	if (broken || details.length)
+		return value(broken ? _('roaming broken') : _('roaming degraded'),
+			broken ? 'roamd-state-bad' : 'roamd-state-warn', details.join('; '));
+	if (unknown)
+		return value(_('Roaming status unavailable'), 'roamd-state-warn');
+	return value(_('works'), 'roamd-state-ok');
+}
+
+var CONTROLLER_ISSUE_TEXT = {
+	no_peer: _('No matching radio interface'),
+	disabled: _('A matching radio interface is disabled'),
+	key: _('Wi-Fi passwords differ'),
+	network: _('Networks differ'),
+	no_11k: _('802.11k is disabled'),
+	no_11v: _('802.11v is disabled'),
+	fast_transition: _('802.11r settings differ'),
+	no_neighbor_report: _('Neighbor report unavailable')
+};
+
+function controllerCard(state) {
 	var self = state.self || {};
 	var name = state.controller_name || self.hostname || _('This device');
-	var cell = common.twoLine(E('strong', {}, name), _('controller'));
 	var check = E('button', {
 		'class': 'btn cbi-button',
 		'click': function() { controllerDialog(state); }
 	}, readOnly ? _('Details') : _('Settings'));
 
-	return [ cell, state.controller_clients || 0,
-		E('span', { 'style': 'color:#2e9e2e', 'title': _('this device') }, '●'),
-		self.uptime ? '%t'.format(self.uptime) : '-',
-		'—', '—', check ];
+	return E('article', { 'class': 'roamd-card roamd-node-card roamd-card-controller' }, [
+		E('div', { 'class': 'roamd-card-head' }, [
+			E('div', { 'class': 'roamd-card-id' }, [
+				E('div', { 'class': 'roamd-title' }, name),
+				E('div', { 'class': 'roamd-pills' }, [
+					E('span', { 'class': 'roamd-pill' }, _('controller')),
+					E('span', { 'class': 'roamd-pill' }, _('this device'))
+				])
+			]),
+			E('span', { 'class': 'roamd-state roamd-state-ok', 'title': _('this device') }, _('online'))
+		]),
+		common.facts([
+			[ _('Client count'), clientCountLink('controller', state.controller_clients) ],
+			[ _('Throughput'), throughputValue(self, true) ],
+			[ _('Uptime'), self.uptime ? '%t'.format(self.uptime) : '—' ],
+			[ _('Roaming'), controllerRoamingValue(state.controller_roaming) ]
+		]),
+		E('div', { 'class': 'roamd-card-actions' }, check)
+	]);
 }
 
 function checkSelfUpdate() {
@@ -753,7 +3360,7 @@ function checkSelfUpdate() {
 		E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': function() { cancel(); } }, _('Cancel')))
 	]);
 
-	ui.showModal(_('Check for updates'), [ body ]);
+	common.showModal(_('Check for updates'), [ body ]);
 
 	var cancel = runJob(callMeshSelfCheck, SELF_CHECK_LIMIT, function(res) {
 		if (!res) {
@@ -831,23 +3438,51 @@ function nameCell(m) {
 		'href': 'http://%s/'.format(m.addr),
 		'target': '_blank',
 		'rel': 'noreferrer',
+		'class': 'roamd-link',
 		'title': _('Open the node web interface'),
-		'style': 'text-decoration:none;margin-left:.4em'
-	}, '🌐') : '';
+		'style': 'margin-left:.4em'
+	}, _('web')) : '';
 
 	return common.twoLine(E('div', {}, [ E('strong', {}, alias), link ]), sys);
 }
 
+function replaceNodes(state) {
+	if (mapDragging) {
+		meshViewState = state;
+		return;
+	}
+	var pane = document.getElementById('mesh-nodes-pane');
+	var focused = document.activeElement;
+	var key = pane && pane.contains(focused) && focused.getAttribute('data-key');
+
+	if (mapObserver) {
+		mapObserver.disconnect();
+		mapObserver = null;
+	}
+
+	if (!pane)
+		return;
+
+	dom.content(pane, renderNodes(state || {}));
+
+	if (key) {
+		var nodes = pane.querySelectorAll('[data-key][tabindex]');
+
+		for (var i = 0; i < nodes.length; i++) {
+			if (nodes[i].getAttribute('data-key') === key) {
+				nodes[i].focus({ preventScroll: true });
+				break;
+			}
+		}
+	}
+}
+
 function refreshNodes() {
-	return common.meshStatus().then(function(fresh) {
-		var pane = document.getElementById('mesh-nodes-pane');
-
+	return meshStatusWithRoaming().then(function(fresh) {
 		fresh = fresh || {};
-
-		if (pane)
-			dom.content(pane, renderNodes(fresh));
-
+		replaceNodes(fresh);
 		settingsSync(fresh);
+		return ensureMapClients();
 	});
 }
 
@@ -878,7 +3513,7 @@ function viaLabel(m, state) {
 function removeMember(id, name) {
 	var reset = E('input', { 'type': 'checkbox', 'checked': 'checked' });
 
-	ui.showModal(_('Remove the node'), [
+	common.showModal(_('Remove the node'), [
 		E('p', {}, _('Remove the node %s from the Wi-Fi system?').format(name || id)),
 		E('label', { 'class': 'cbi-value', 'style': 'display:block' }, [
 			reset, ' ', _('Reset the device to factory settings')
@@ -895,7 +3530,7 @@ function removeMember(id, name) {
 					var body = E('div', {}, E('p', { 'class': 'spinning' }, _('Removing %s…').format(name || id)));
 
 					ui.hideModal();
-					ui.showModal(_('Remove the node'), [ body ]);
+					common.showModal(_('Remove the node'), [ body ]);
 
 					if (!wipe) {
 						callMeshMemberRemove(id).then(function() { location.reload(); });
@@ -923,7 +3558,7 @@ function removeMember(id, name) {
 
 function updateMember(id, name) {
 	var body = E('div', {}, [ E('p', { 'class': 'spinning' }, _('Updating %s…').format(name || id)) ]);
-	ui.showModal(_('Updating the node'), [ body ]);
+	common.showModal(_('Updating the node'), [ body ]);
 
 	callMeshUpdate(id).then(function(res) {
 		if (res && res.error) {
@@ -941,16 +3576,7 @@ function renderLog() {
 	var filters = { mac: '', from: '', to: '', type: '' };
 	var all = [];
 
-	var table = E('table', { 'class': 'table cbi-section-table' }, [
-		E('tr', { 'class': 'tr table-titles' }, [
-			E('th', { 'class': 'th' }, _('Time')),
-			E('th', { 'class': 'th' }, _('Client')),
-			E('th', { 'class': 'th' }, _('From')),
-			E('th', { 'class': 'th' }, _('To')),
-			E('th', { 'class': 'th' }, _('Type'))
-		])
-	]);
-
+	var list = E('div', { 'class': 'roamd-events' });
 	var counter = E('span', { 'class': 'cbi-value-description' }, '');
 
 	function refresh() {
@@ -967,17 +3593,20 @@ function renderLog() {
 		});
 
 		counter.textContent = _('Showing %d of %d records').format(shown.length, all.length);
-		cbi_update_table(table, shown.map(logRow), E('em', {}, _('The transition log is empty')));
+		dom.content(list, shown.length
+			? shown.map(logItem)
+			: E('em', {}, _('The transition log is empty')));
 	}
 
 	function filterInput(key, ph) {
 		return E('input', {
-			'type': 'text', 'placeholder': ph, 'style': 'width:9em',
+			'type': 'text', 'placeholder': ph, 'aria-label': ph, 'style': 'width:9em',
 			'keyup': function(ev) { filters[key] = ev.target.value; refresh(); }
 		});
 	}
 
 	var typeSelect = E('select', {
+		'aria-label': _('Type'),
 		'change': function(ev) { filters.type = ev.target.value; refresh(); }
 	}, [
 		E('option', { 'value': '' }, _('all types')),
@@ -1004,7 +3633,7 @@ function renderLog() {
 
 	var container = E('div', {}, [
 		E('p', {}, _('Client transitions between the nodes of the Wi-Fi system are shown here.')),
-		bar, table
+		bar, list
 	]);
 
 	function load() {
@@ -1071,8 +3700,10 @@ function bandLockLabel(band) {
 		return _('only 2.4 GHz');
 	if (band === '5')
 		return _('only 5 GHz');
+	if (band === '6')
+		return _('only 6 GHz');
 
-	return _('both bands');
+	return _('all bands');
 }
 
 var readOnly = false;
@@ -1086,9 +3717,10 @@ function infoRow(label, value) {
 
 function bandChoice(current) {
 	var opts = [
-		{ value: 'both', label: _('both bands') },
+		{ value: 'both', label: _('all bands') },
 		{ value: '2', label: _('only 2.4 GHz') },
-		{ value: '5', label: _('only 5 GHz') }
+		{ value: '5', label: _('only 5 GHz') },
+		{ value: '6', label: _('only 6 GHz') }
 	];
 
 	return opts.map(function(o) {
@@ -1152,19 +3784,40 @@ function nodeChips(allNodes, allowed) {
 
 var SIGNAL_FRESH = 90;
 
-function signalLine(band, signal, age) {
-	if (!signal)
+function signalLine(band, signal, age, serving) {
+	var stale = (age || 0) > SIGNAL_FRESH;
+	var dbm = common.signed(signal);
+
+	if (!dbm)
 		return '';
 
-	return E('div', { 'style': (age || 0) > SIGNAL_FRESH ? 'color:#999' : '' },
-		'%s — %d %s'.format(common.bandLabel(band), signal, _('dBm')));
+	return E('div', {}, [
+		common.bandLabel(band) + ' — ',
+		common.dbmText(signal, { serving: serving, stale: stale })
+	]);
 }
 
-function clientDialog(c, hints, ov, nodeName, allNodes, refresh) {
+/* 6 GHz has its own RSSI slot. It is not drawn on the 5 GHz line. */
+function signalBlock(c) {
+	if (!c || (!c.signal_24 && !c.signal_5 && !c.signal_6))
+		return null;
+
+	function serving(band) {
+		return common.bandKind(c.band) === common.bandKind(band);
+	}
+
+	return E('div', {}, [
+		signalLine('2.4', c.signal_24, c.signal_24_age, serving('2.4')),
+		signalLine('5', c.signal_5, c.signal_5_age, serving('5')),
+		signalLine('6', c.signal_6, c.signal_6_age, serving('6'))
+	]);
+}
+
+function clientDialog(c, hints, ov, allNodes, refresh) {
 	var mac = c.mac.toLowerCase();
 	var saved = ov[mac] || { band: 'both', alias: '', nodes: [] };
-	var sysName = common.hostName(hints, c.mac) || c.host || '';
-	var title = saved.alias || sysName || c.mac;
+	var sysName = usableClientName(c.host, c.mac) || usableClientName(common.hostName(hints, c.mac), c.mac);
+	var title = clientAnnouncedName(c, hints, ov) || c.mac;
 	var nameInput = E('input', {
 		'type': 'text', 'class': 'cbi-input-text', 'style': 'width:100%',
 		'value': saved.alias || '',
@@ -1175,7 +3828,8 @@ function clientDialog(c, hints, ov, nodeName, allNodes, refresh) {
 	var chips = nodeChips(allNodes, saved.nodes);
 	var ip4 = hintIp4(hints, c.mac);
 	var conn = !clientSeen(c) ? _('offline')
-		: c.wired ? _('Cable') : _('Wi-Fi %s GHz').format(c.band || '?');
+		: c.wired ? _('Cable')
+		: _('Wi-Fi %s GHz').format(c.band || '?');
 	var info = [
 		infoRow(_('Device name'), sysName || '—'),
 		infoRow(_('Connection'), conn),
@@ -1184,11 +3838,10 @@ function clientDialog(c, hints, ov, nodeName, allNodes, refresh) {
 
 	if (ip4)
 		info.push(infoRow(_('IP address'), ip4));
-	if (c.signal_24 || c.signal_5)
-		info.push(infoRow(_('Signal'), E('div', {}, [
-			signalLine('2.4', c.signal_24, c.signal_24_age),
-			signalLine('5', c.signal_5, c.signal_5_age)
-		])));
+	var signals = signalBlock(c);
+
+	if (signals)
+		info.push(infoRow(_('Signal'), signals));
 	if (c.rate)
 		info.push(infoRow(_('Rate'), '%d %s'.format(Math.round(c.rate / 1000), _('Mbit/s'))));
 	if (c.rx_bytes || c.tx_bytes) {
@@ -1218,7 +3871,7 @@ function clientDialog(c, hints, ov, nodeName, allNodes, refresh) {
 			E('button', { 'class': 'btn cbi-button-positive', 'click': save }, _('Save'))
 		];
 
-	ui.showModal(title, [
+	common.showModal(title, [
 		E('h4', {}, _('Basic settings')),
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Client name')),
@@ -1273,6 +3926,7 @@ function nodeDialog(m, state, refresh) {
 		infoRow(_('Connection'), conn),
 		infoRow(_('Via'), viaLabel(m, state) || '—'),
 		infoRow(_('Clients'), String(m.client_count || 0)),
+		infoRow(_('Throughput'), throughputValue(m, !!m.online)),
 		infoRow(_('Uptime'), m.uptime ? '%t'.format(m.uptime) : '—'),
 		infoRow(_('IP address'), m.addr || '—'),
 		infoRow(_('MAC address'), m.mac || '—'),
@@ -1281,8 +3935,8 @@ function nodeDialog(m, state, refresh) {
 			m.pkg_version || '—', m.update_available ? ' ⬆' : ''))
 	];
 
-	if (m.connection === 'wifi' && m.uplink_signal)
-		info.splice(2, 0, infoRow(_('Uplink signal'), '%d %s'.format(m.uplink_signal, _('dBm'))));
+	if (m.connection === 'wifi' && common.signed(m.uplink_signal))
+		info.splice(2, 0, infoRow(_('Uplink signal'), '%d %s'.format(common.signed(m.uplink_signal), _('dBm'))));
 
 	if (m.consistency && m.consistency !== 'ok')
 		info.push(infoRow(_('Profile check'), m.issues || m.consistency));
@@ -1318,7 +3972,7 @@ function nodeDialog(m, state, refresh) {
 			E('button', { 'class': 'btn cbi-button-positive', 'click': save }, _('Save'))
 		];
 
-	ui.showModal(title, [
+	common.showModal(title, [
 		E('h4', {}, _('Basic settings')),
 		E('div', { 'class': 'cbi-value' }, [
 			E('label', { 'class': 'cbi-value-title' }, _('Node name')),
@@ -1355,16 +4009,55 @@ function viaNodeLabel(c, nodeName) {
 	return nodeName[c.node || 'controller'] || c.node || _('controller');
 }
 
-function clientNameCell(c, hints, ov, nodeName) {
-	var mac = c.mac.toLowerCase();
-	var alias = common.clientLabel(hints, ov, c.mac) || c.host || c.mac;
-	var dot = E('span', {
-		'style': 'display:inline-block;width:.6em;height:.6em;border-radius:50%%;margin-right:.5em;background:%s'
-			.format(clientState(c).color)
-	});
-	var lines = [ E('div', {}, [ dot, E('strong', {}, alias) ]) ];
+/* host is the name the daemon already published (DHCP lease, or mDNS / rDNS
+ * handed back through mesh_client_host). A manual alias still wins. */
+function usableClientName(name, mac) {
+	name = String(name || '').trim();
+	if (!name || name === '*')
+		return '';
+	if (mac && name.toLowerCase() === String(mac).toLowerCase())
+		return '';
 
-	return E('div', {}, lines);
+	return name;
+}
+
+function clientAnnouncedName(c, hints, ov) {
+	var mac = c.mac || '';
+	var saved = (ov && ov[mac.toLowerCase()]) || {};
+
+	return usableClientName(saved.alias, mac) ||
+		usableClientName(c.host, mac) ||
+		usableClientName(common.hostName(hints, mac), mac);
+}
+
+function clientHead(c, name, state) {
+	var dot = E('span', {
+		'class': 'roamd-dot',
+		'style': 'background:%s'.format(state.color),
+		'title': state.label
+	});
+
+	if (!name)
+		return E('div', {}, [ dot, E('strong', {}, c.mac || '') ]);
+
+	return E('div', { 'class': 'roamd-id' }, [
+		E('div', { 'class': 'roamd-id-line' }, [ dot, E('strong', {}, name) ]),
+		E('div', { 'class': 'roamd-id-mac' }, c.mac || '')
+	]);
+}
+
+function clientTitle(c, hints, ov) {
+	var alias = common.clientLabel(hints, ov, c.mac) || c.host || c.mac;
+	var state = clientState(c);
+
+	return E('div', { 'class': 'roamd-title' }, [
+		E('span', {
+			'class': 'roamd-dot',
+			'style': 'background:%s'.format(state.color),
+			'title': state.label
+		}),
+		alias
+	]);
 }
 
 function addrCell(c, hints) {
@@ -1385,22 +4078,56 @@ function addrCell(c, hints) {
 	return E('div', {}, lines);
 }
 
-function connCell(c, ov) {
-	var mac = c.mac.toLowerCase();
-	var lock = (ov[mac] && ov[mac].band) || 'both';
-
-	var state = clientState(c);
-	var status = c.state === 'online' ? '' : common.note(state.label, state.color);
+function clientPlace(c, nodeName) {
+	var bandText = '';
+	var kind = 'wire';
 
 	if (c.wired)
-		return E('div', {}, [ E('span', {}, _('Cable')), status ]);
+		bandText = _('Cable');
+	else if (clientSeen(c)) {
+		bandText = _('Wi-Fi %s GHz').format(c.band || '?');
+		kind = common.bandKind(c.band);
+	}
 
-	return E('div', {}, [
-		E('span', {}, bandLockLabel(lock)),
-		clientSeen(c) ? common.note(_('Wi-Fi %s GHz').format(c.band || '?')) : '',
-		status,
-		c.no_place ? common.note(_('no allowed access point'), '#c44') : ''
+	return E('div', { 'class': 'roamd-where' }, [
+		E('div', {}, [
+			E('div', { 'class': 'roamd-k' }, _('Through node')),
+			E('div', { 'class': 'roamd-where-name' },
+				clientSeen(c) ? viaNodeLabel(c, nodeName) : '—')
+		]),
+		bandText ? E('div', { 'class': 'roamd-band roamd-band-' + kind }, bandText) : ''
 	]);
+}
+
+function clientFacts(c, hints, ov) {
+	var mac = c.mac.toLowerCase();
+	var lock = (ov[mac] && ov[mac].band) || 'both';
+	var state = clientState(c);
+	var rows = [ [ _('Address'), addrCell(c, hints) ] ];
+
+	if (!c.wired)
+		rows.push([ _('Connection'), E('div', {}, [
+			E('span', {}, bandLockLabel(lock)),
+			c.no_place ? common.note(_('no allowed access point'), '#c44') : ''
+		]) ]);
+
+	var signals = signalBlock(c);
+
+	if (clientSeen(c) && signals)
+		rows.push([ _('Signal'), signals ]);
+
+	if (clientSeen(c) && c.rate)
+		rows.push([ _('Parameters'), paramCell(c) ]);
+
+	if (clientSeen(c) && (c.rx_bytes || c.tx_bytes))
+		rows.push([ _('Traffic'), trafficCell(c) ]);
+
+	if (c.state !== 'online')
+		rows.push([ _('Status'), E('span', {
+			'class': 'roamd-state ' + (c.state === 'unknown' ? 'roamd-state-warn' : 'roamd-state-off')
+		}, state.label) ]);
+
+	return common.facts(rows);
 }
 
 function paramCell(c) {
@@ -1429,21 +4156,52 @@ function trafficCell(c) {
 	]);
 }
 
+function servingSample(c) {
+	var kind = common.bandKind(c.band);
+
+	if (!c.band)
+		return null;
+
+	if (kind === '2')
+		return { value: c.signal_24, age: c.signal_24_age };
+	if (kind === '6')
+		return { value: c.signal_6, age: c.signal_6_age };
+
+	return { value: c.signal_5, age: c.signal_5_age };
+}
+
 function clientRow(c, hints, ov, nodeName, allNodes, refresh) {
+	var name = clientAnnouncedName(c, hints, ov);
+	var state = clientState(c);
+	var seen = clientSeen(c);
+	var sample = (!c.wired && seen) ? servingSample(c) : null;
+	var stale = sample && (sample.age || 0) > SIGNAL_FRESH;
+	var band = c.wired ? _('Cable') : (seen && c.band ? _('Wi-Fi %s GHz').format(c.band) : '—');
+	var traffic = (seen && (c.rx_bytes || c.tx_bytes)) ? '↓ %s'.format(humanBytes(c.rx_bytes)) : '';
+	var badge = '';
 	var action = E('button', {
 		'class': 'btn cbi-button',
-		'click': function() { clientDialog(c, hints, ov, nodeName, allNodes, refresh); }
+		'click': function() { clientDialog(c, hints, ov, allNodes, refresh); }
 	}, readOnly ? _('Details') : _('Settings'));
 
-	return [
-		clientNameCell(c, hints, ov, nodeName),
-		clientSeen(c) ? viaNodeLabel(c, nodeName) : '—',
-		addrCell(c, hints),
-		connCell(c, ov),
-		paramCell(c),
-		trafficCell(c),
+	if (!seen)
+		badge = E('span', { 'class': 'roamd-pill' }, state.label);
+	else if (c.state === 'unknown')
+		badge = E('span', { 'class': 'roamd-pill roamd-pill-warn' }, state.label);
+	else if (c.no_place)
+		badge = E('span', { 'class': 'roamd-pill roamd-pill-warn' }, _('no allowed access point'));
+
+	return E('div', { 'class': 'roamd-row' + (seen ? '' : ' roamd-row-off') }, [
+		E('div', { 'class': 'roamd-row-main' }, [
+			clientHead(c, name, state),
+			seen ? '' : common.note(viaNodeLabel(c, nodeName))
+		]),
+		E('span', {}, band),
+		sample ? common.dbmText(sample.value, { serving: true, stale: stale }) : E('span', { 'class': 'roamd-muted' }, '—'),
+		traffic ? E('span', { 'class': 'roamd-muted' }, traffic) : '',
+		badge,
 		action
-	];
+	]);
 }
 
 function serviceMacs(members) {
@@ -1463,35 +4221,52 @@ function serviceMacs(members) {
 	return set;
 }
 
-function clientTable(caption) {
-	var table = E('table', { 'class': 'table cbi-section-table' }, [
-		E('tr', { 'class': 'tr table-titles' }, [
-			E('th', { 'class': 'th' }, _('Client')),
-			E('th', { 'class': 'th' }, _('Through node')),
-			E('th', { 'class': 'th' }, _('Address')),
-			E('th', { 'class': 'th' }, _('Connection')),
-			E('th', { 'class': 'th' }, _('Parameters')),
-			E('th', { 'class': 'th' }, _('Traffic')),
-			E('th', { 'class': 'th' }, '')
-		])
-	]);
-
-	return { title: E('h4', {}, caption), table: table };
+function clientNodeChoices(state) {
+	return [ { id: 'controller', label: controllerLabel(state) } ].concat(
+		(state.members || []).map(function(m) {
+			return { id: m.id, label: m.name || m.hostname || m.id };
+		}));
 }
 
 function renderClients(state) {
 	var members = state.members || [];
 	var nodeName = {};
+	var nodeOnline = {};
 
-	members.forEach(function(m) { nodeName[m.id] = m.name || m.hostname || m.id; });
-	nodeName['controller'] = controllerLabel(state);
+	members.forEach(function(m) {
+		nodeName[m.id] = m.name || m.hostname || m.id;
+		nodeOnline[m.id] = !!m.online;
+	});
+	nodeName.controller = controllerLabel(state);
 	nodeNames = Object.assign({}, nodeName);
 
-	var allNodes = [ { id: 'controller', label: controllerLabel(state) } ].concat(
-		members.map(function(m) { return { id: m.id, label: nodeName[m.id] }; }));
+	var allNodes = clientNodeChoices(state);
+	var board = E('div', { 'id': 'mesh-clients-board' });
 
-	var online = clientTable(_('Online'));
-	var offline = clientTable(_('Offline'));
+	function groupOrder(ids) {
+		var ordered = [];
+
+		if (ids.controller)
+			ordered.push('controller');
+
+		members.forEach(function(m) {
+			if (ids[m.id])
+				ordered.push(m.id);
+		});
+
+		for (var id in ids)
+			if (ordered.indexOf(id) < 0)
+				ordered.push(id);
+
+		return ordered;
+	}
+
+	function groupHead(id, count) {
+		return E('div', { 'class': 'roamd-group-head' }, [
+			E('span', { 'class': 'roamd-title' }, nodeName[id] || id),
+			E('span', { 'class': 'roamd-muted' }, String(count))
+		]);
+	}
 
 	function refresh() {
 		uci.unload('roamd');
@@ -1505,34 +4280,78 @@ function renderClients(state) {
 			var hints = res[1] || {};
 			var ov = common.deviceOverrides();
 			var service = serviceMacs(members);
-			var up = [];
+			var byNode = {};
 			var down = [];
+			var sections = [];
 
 			clients.forEach(function(c) {
 				var mac = c.mac.toLowerCase();
+				var id;
 
 				if (service[mac])
 					return;
 
-				(clientSeen(c) ? up : down).push(clientRow(c, hints, ov, nodeName, allNodes, refresh));
+				if (!clientSeen(c)) {
+					down.push(c);
+					return;
+				}
+
+				id = c.node || 'controller';
+				(byNode[id] || (byNode[id] = [])).push(c);
 			});
 
-			cbi_update_table(online.table, up, E('em', {}, _('No clients online')));
-			cbi_update_table(offline.table, down, E('em', {}, _('No offline clients')));
-			offline.title.style.display = down.length ? '' : 'none';
-			offline.table.style.display = down.length ? '' : 'none';
+			if (clientFocus) {
+				var focused = {};
+
+				if (byNode[clientFocus])
+					focused[clientFocus] = byNode[clientFocus];
+
+				byNode = focused;
+				down = down.filter(function(c) {
+					return (c.node || 'controller') === clientFocus;
+				});
+				sections.push(E('p', { 'class': 'roamd-lead' }, [
+					nodeName[clientFocus] || clientFocus,
+					' · ',
+					E('button', {
+						'class': 'roamd-link',
+						'click': function(ev) { ev.preventDefault(); openClients(''); }
+					}, _('All nodes'))
+				]));
+			}
+
+			sections.push(E('h4', {}, _('Online')));
+
+			if (!groupOrder(byNode).length)
+				sections.push(E('p', {}, E('em', {}, _('No clients online'))));
+
+			groupOrder(byNode).forEach(function(id) {
+				var list = byNode[id];
+
+				sections.push(E('section', { 'class': 'roamd-group' }, [
+					groupHead(id, list.length),
+					E('div', { 'class': 'roamd-rows' }, list.map(function(c) {
+						return clientRow(c, hints, ov, nodeName, allNodes, refresh);
+					}))
+				]));
+			});
+
+			if (down.length) {
+				sections.push(E('h4', {}, _('Offline')));
+				sections.push(E('div', { 'class': 'roamd-rows' }, down.map(function(c) {
+					return clientRow(c, hints, ov, nodeName, allNodes, refresh);
+				})));
+			}
+
+			dom.content(board, sections);
 		});
 	}
 
+	refreshClients = refresh;
 	refresh();
 	poll.add(refresh, 5);
 
-	return E('div', {}, [
-		E('p', {}, _('All devices of the Wi-Fi system: the node they are connected through, addresses, connection type and parameters, traffic. The settings button opens the name, allowed bands and allowed nodes of a device.')),
-		online.title, online.table,
-		E('br'),
-		offline.title, offline.table
-	]);
+	return board;
 }
 
 var AUTO_UNITS = [
@@ -1573,22 +4392,17 @@ function bandsLabel(bands) {
 		list.push(common.bandLabel('2.4'));
 	if (bands & 2)
 		list.push(common.bandLabel('5'));
+	/* Mesh bit 0x4 is 6 GHz, separate from the 5 GHz bit. */
+	if (bands & 4)
+		list.push(common.bandLabel('6'));
 
 	return list.length ? list.join(', ') : '—';
 }
 
 function renderNetworks(state) {
 	var nets = state.networks || [];
-	var rows = [ E('div', { 'class': 'tr table-titles' }, [
-		E('div', { 'class': 'th' }, _('Network')),
-		E('div', { 'class': 'th' }, _('Security')),
-		E('div', { 'class': 'th' }, _('Bands')),
-		E('div', { 'class': 'th' }, _('On the nodes')),
-		E('div', { 'class': 'th' }, _('Roaming'))
-	]) ];
 	var status = E('span', { 'style': 'margin-left:1em' });
-
-	nets.forEach(function(net) {
+	var cards = nets.map(function(net) {
 		var box = E('input', {
 			'type': 'checkbox',
 			'checked': net.roaming ? 'checked' : null,
@@ -1606,26 +4420,28 @@ function renderNetworks(state) {
 			}
 		});
 
-		rows.push(E('div', { 'class': 'tr' }, [
-			E('div', { 'class': 'td' }, net.ssid),
-			E('div', { 'class': 'td' }, net.encryption || 'none'),
-			E('div', { 'class': 'td' }, bandsLabel(net.bands || 0)),
-			E('div', { 'class': 'td' }, net.segment
-				? E('span', { 'class': 'label' },
-					_('segment %d: over the wireless backhaul, and over cable on nodes without a shared switch').format(net.vid || 0))
-				: _('yes')),
-			E('div', { 'class': 'td' }, box)
-		]));
+		return E('article', { 'class': 'roamd-card' }, [
+			E('div', { 'class': 'roamd-card-head' }, [
+				E('div', { 'class': 'roamd-title' }, net.ssid),
+				E('label', { 'class': 'roamd-toggle' }, [ box, ' ', _('Roaming') ])
+			]),
+			common.facts([
+				[ _('Security'), net.encryption || 'none' ],
+				[ _('Bands'), bandsLabel(net.bands || 0) ],
+				[ _('On the nodes'), net.segment
+					? _('segment %d: over the wireless backhaul, and over cable on nodes without a shared switch').format(net.vid || 0)
+					: _('yes') ]
+			])
+		]);
 	});
-
-	rows.push(E('div', { 'class': 'tr' }, E('div', { 'class': 'td', 'colspan': '5' },
-		_('Every wireless network of the controller is rolled out to all nodes. A network on its own interface becomes a segment: its traffic runs to the controller separately, tagged with its own VLAN.'))));
 
 	return E('div', {}, [
 		E('h3', {}, _('Wireless networks')),
 		E('p', { 'class': 'cbi-value-description' },
 			_('The nodes broadcast the same networks as the controller. Turn roaming off for a network whose clients should stay on the access point they picked.')),
-		E('div', { 'class': 'table' }, rows),
+		cards.length ? E('div', { 'class': 'roamd-grid' }, cards) : '',
+		E('p', { 'class': 'cbi-value-description' },
+			_('Every wireless network of the controller is rolled out to all nodes. A network on its own interface becomes a segment: its traffic runs to the controller separately, tagged with its own VLAN.')),
 		status
 	]);
 }
@@ -1837,7 +4653,7 @@ function renderSettings(state) {
 
 			ev.target.checked = false;
 
-			ui.showModal(_('Open the node web interface'), [
+			common.showModal(_('Open the node web interface'), [
 				E('p', {}, _('The web interface of every node will become reachable from the local network.')),
 				E('p', {}, _('A node is not an independent router: its Wi-Fi, addresses and firewall are set by the controller and are overwritten on the next profile rollout. Settings changed on the node itself are lost, and while they are in effect the network may work incorrectly — clients stop moving between devices, or a node drops out of the system.')),
 				E('p', {}, _('Open it only for diagnostics, and close it afterwards.')),
@@ -1862,7 +4678,7 @@ function renderSettings(state) {
 		E('div', { 'class': 'cbi-value-field' }, [
 			nodeUiInput,
 			E('div', { 'class': 'cbi-value-description' },
-				_('Off by default: on a node only the controller is allowed to reach the web interface, everyone else is refused by the node firewall. When enabled, the node address in the table becomes a link.'))
+				_('Off by default: on a node only the controller is allowed to reach the web interface, everyone else is refused by the node firewall. When enabled, a link appears next to the node name.'))
 		])
 	]);
 
@@ -1879,9 +4695,9 @@ function renderSettings(state) {
 			bandsField
 		]),
 		number('backhaul_delta', _('5 GHz allowance'),
-			_('dB. How much weaker than 2.4 GHz the 5 GHz signal may be and still be chosen.'), 0, 40),
+			_('dB. How much weaker than 2.4 GHz a 5 or 6 GHz signal may be and still be chosen.'), 0, 40),
 		number('backhaul_min_signal', _('Minimum link signal'),
-			_('dBm. Below this level 5 GHz is not chosen.'), -95, -40),
+			_('dBm. Below this level a 5 or 6 GHz parent is not chosen while 2.4 GHz is usable.'), -95, -40),
 		text('backhaul_ssid', _('Backhaul network name')),
 		text('backhaul_key', _('Backhaul key'), null, true),
 
@@ -1908,39 +4724,60 @@ function renderController(state) {
 	var counts = state.counts || {};
 	var age = ctrl.last_contact || 0;
 	var link = age > 60
-		? E('span', { 'style': 'color:#c60' }, _('no contact for %t').format(age))
-		: _('in touch');
-
-	var table = E('table', { 'class': 'table cbi-section-table' }, [
-		E('tr', { 'class': 'tr table-titles' }, [
-			E('th', { 'class': 'th' }, _('Controller')),
-			E('th', { 'class': 'th' }, _('IP address')),
-			E('th', { 'class': 'th' }, _('Link')),
-			E('th', { 'class': 'th' }, _('This node')),
-			E('th', { 'class': 'th' }, _('Clients'))
-		])
-	]);
-
-	cbi_update_table(table, [[
-		ctrl.name || ctrl.id || _('unknown'), ctrl.addr || '-', link,
-		state.member_id || '-', counts.clients || 0
-	]]);
+		? E('span', { 'class': 'roamd-state roamd-state-warn' }, _('no contact for %t').format(age))
+		: E('span', { 'class': 'roamd-state roamd-state-ok' }, _('in touch'));
 
 	return E('div', {}, [
 		E('p', {}, _('This node is part of the Wi-Fi system managed by the controller below. The node knows about the controller and about its own clients; the rest of the system is visible on the controller.')),
-		table
+		E('div', { 'class': 'roamd-grid' }, [
+			E('article', { 'class': 'roamd-card' }, [
+				E('div', { 'class': 'roamd-card-head' }, [
+					E('div', { 'class': 'roamd-card-id' }, [
+						E('div', { 'class': 'roamd-title' }, ctrl.name || ctrl.id || _('unknown')),
+						E('div', { 'class': 'roamd-pills' }, [
+							E('span', { 'class': 'roamd-pill' }, _('controller'))
+						])
+					]),
+					link
+				]),
+				common.facts([
+					[ _('Role'), _('controller') ],
+					[ _('IP address'), ctrl.addr || '—' ]
+				])
+			]),
+			E('article', { 'class': 'roamd-card roamd-card-controller' }, [
+				E('div', { 'class': 'roamd-card-head' }, [
+					E('div', { 'class': 'roamd-card-id' }, [
+						E('div', { 'class': 'roamd-title' }, _('This node')),
+						E('div', { 'class': 'roamd-sub' }, state.member_id || '—'),
+						E('div', { 'class': 'roamd-pills' }, [
+							E('span', { 'class': 'roamd-pill' }, _('node'))
+						])
+					])
+				]),
+				common.facts([
+					[ _('Role'), _('node') ],
+					[ _('Clients'), String(counts.clients || 0) ]
+				])
+			])
+		])
 	]);
 }
 
 return view.extend({
 	load: function() {
-		return common.meshStatus().catch(function() { return {}; });
+		return Promise.all([
+			meshStatusWithRoaming().catch(function() { return {}; }),
+			uci.load('roamd').catch(function() { return null; })
+		]);
 	},
 
-	render: function(state) {
-		state = state || {};
+	render: function(data) {
+		var state = Array.isArray(data) ? (data[0] || {}) : (data || {});
 
-		var container = E('div', {}, [ E('h2', {}, _('Mesh Wi-Fi system')) ]);
+		common.ensureStyle();
+
+		var container = E('div', { 'class': 'roamd-ui' }, [ E('h2', {}, _('Mesh Wi-Fi system')) ]);
 
 		readOnly = common.isNode(state);
 		nodeUiOpen = !!state.node_ui;
@@ -2011,14 +4848,21 @@ function buildTabs(state) {
 		nodeNames[m.id] = m.name || m.hostname || m.id;
 	});
 
+	var hash = locationHash();
+
+	if (hash === 'clients' || hash.indexOf('clients/') === 0)
+		clientFocus = hash.indexOf('clients/') === 0 ? decodeURIComponent(hash.slice(8)) : '';
+	else
+		clientFocus = '';
+
 	var panes = [
 		isNode
-			? { title: _('Controller'), node: renderController(state) }
-			: { title: _('Nodes'), node: E('div', { 'id': 'mesh-nodes-pane' }, renderNodes(state)) },
-		{ title: _('Clients'), node: renderClients(state) },
-		{ title: _('Transition log'), node: renderLog() },
-		{ title: _('Settings'), node: renderSettings(state) },
-		{ title: _('Information'), node: renderInfo() }
+			? { key: 'controller', title: _('Controller'), node: renderController(state) }
+			: { key: 'nodes', title: _('Nodes'), node: E('div', { 'id': 'mesh-nodes-pane' }, renderNodes(state)) },
+		{ key: 'clients', title: _('Clients'), node: renderClients(state) },
+		{ key: 'log', title: _('Transition log'), node: renderLog() },
+		{ key: 'settings', title: _('Settings'), node: renderSettings(state) },
+		{ key: 'info', title: _('Information'), node: renderInfo() }
 	];
 
 	var menu = E('ul', { 'class': 'cbi-tabmenu' });
@@ -2031,6 +4875,16 @@ function buildTabs(state) {
 		});
 	}
 
+	meshActivate = function(key) {
+		var idx = 0;
+
+		panes.forEach(function(p, i) {
+			if (p.key === key)
+				idx = i;
+		});
+		activate(idx);
+	};
+
 	panes.forEach(function(p, i) {
 		menu.appendChild(E('li', {}, E('a', {
 			'href': '#',
@@ -2040,7 +4894,13 @@ function buildTabs(state) {
 	});
 
 	var wrap = E('div', {}, [ menu, content ]);
-	activate(0);
+
+	if (hash === 'clients' || hash.indexOf('clients/') === 0)
+		meshActivate('clients');
+	else if (hash === 'nodes')
+		meshActivate('nodes');
+	else
+		activate(0);
 
 	return wrap;
 }

@@ -16,6 +16,13 @@ var callStatus = rpc.declare({
 	expect: { }
 });
 
+var callTune = rpc.declare({
+	object: 'roamd',
+	method: 'tune',
+	params: [ 'expected' ],
+	expect: { }
+});
+
 var statusData = {};
 var hostHints = {};
 
@@ -24,10 +31,7 @@ function clientCell(mac) {
 }
 
 function toSigned(value) {
-	if (value === undefined || value === null)
-		return 0;
-
-	return (value > 0x7fffffff) ? value - 4294967296 : value;
+	return common.signed(value);
 }
 
 function formatSignal(value) {
@@ -55,22 +59,256 @@ var PAIR_STATE = {
 	broken: { text: _('no'), color: '#d33' }
 };
 
-function roamingCell(iface) {
+function tuneFlag(block) {
+	return !!(block && (block.set === true || block.set === 1 || block.set === '1'));
+}
+
+function tuneNum(value) {
+	var n = parseInt(value, 10);
+
+	return isNaN(n) ? null : n;
+}
+
+function tuneRows(res) {
+	var rows = [];
+
+	function add(block, text) {
+		var before = tuneNum(block && block.before);
+		var after = tuneNum(block && block.after);
+
+		if (!tuneFlag(block) || before === null || after === null || before === after)
+			return;
+
+		rows.push(E('li', {}, text.format(before, after)));
+	}
+
+	add(res.rssi_low, _('Weak signal: %d dBm → %d dBm'));
+	add(res.node_rssi_diff, _('Device difference: %d dB → %d dB'));
+	add(res.rssi_diff, _('Band difference: %d dB → %d dB'));
+
+	return rows;
+}
+
+function tuneFromLog() {
+	return callTune().then(function(res) {
+		res = res || {};
+		var rows = tuneRows(res);
+		var body = [
+			E('p', {}, rows.length ? _('Suggested thresholds. No changes have been made.') :
+				_('Nothing was changed. The transition log does not yet show enough finished moves.')),
+			E('p', {}, _('Moves %d, stays %d, failed requests %d, bounces %d.').format(
+				res.moves || 0, res.sticky || 0, res.failed || 0, res.pingpong || 0))
+		];
+		if (rows.length)
+			body.push(E('ul', {}, rows));
+		var buttons = [E('button', {
+			'type': 'button', 'class': 'btn', 'click': ui.hideModal
+		}, _('Close'))];
+		if (rows.length && res.token) {
+			buttons.push(' ', E('button', {
+				'type': 'button', 'class': 'btn cbi-button-positive',
+				'click': ui.createHandlerFn(this, function() {
+					return callTune(res.token).then(function(applied) {
+						ui.hideModal();
+						if (applied && (applied.applied === true || applied.applied === 1)) {
+							location.reload();
+							return;
+						}
+						ui.addNotification(null, E('p', {},
+							_('Thresholds were not changed. Refresh the recommendation before applying.')));
+					}, function() {
+						ui.addNotification(null, E('p', {}, _('Could not apply the roaming thresholds.')));
+					});
+				})
+			}, _('Apply')));
+		}
+		common.showModal(_('Roaming thresholds'), [
+			E('div', {}, body), E('div', { 'class': 'right' }, buttons)
+		]);
+	}, function() {
+		ui.addNotification(null, E('p', {}, _('The transition log could not be read.')));
+	});
+}
+
+var TuneButton = form.DummyValue.extend({
+	renderWidget: function() {
+		return E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-apply',
+			'click': ui.createHandlerFn(this, tuneFromLog)
+		}, _('Tune'));
+	}
+});
+
+function countClients() {
+	var n = 0;
+
+	eachClient(function () { n++; });
+
+	return n;
+}
+
+function summaryStat(label, value, click) {
+	var attrs = { 'class': 'roamd-stat' };
+
+	if (click)
+		attrs.click = click;
+
+	return E(click ? 'button' : 'div', attrs, [
+		E('span', { 'class': 'roamd-k' }, label),
+		E('span', { 'class': 'roamd-v' }, value)
+	]);
+}
+
+function openMesh(hash) {
+	var path = (L && L.url) ? L.url('admin/network/roamd_mesh') : '';
+
+	window.location.href = path + '#' + hash;
+}
+
+function renderSummary() {
+	var role = statusData.mesh_role || meshState.role;
+	var pref = statusData.prefer_band;
+	var prefText = (pref === '2' || pref === '2.4') ? _('2.4 GHz')
+		: (pref === '5' ? _('5 GHz')
+		: (pref === '6' ? _('6 GHz') : _('No preference')));
+	var stats = [];
+
+	if (role)
+		stats.push(summaryStat(_('Role'), role === 'node' ? _('node') : _('controller')));
+
+	stats.push(summaryStat(_('Roaming'), statusData.enabled ? _('yes') : _('no')));
+
+	if (statusData.band_steering)
+		stats.push(summaryStat(_('Preferred band'), prefText));
+
+	stats.push(summaryStat(_('Clients'), String(countClients()), function() { openMesh('clients'); }));
+
+	if (meshState.counts && meshState.counts.nodes != null && role !== 'node')
+		stats.push(summaryStat(_('Nodes'), String(meshState.counts.nodes), function() { openMesh('nodes'); }));
+
+	return E('div', { 'class': 'roamd-summary' }, stats);
+}
+
+function clientBlock(mac, client, iface) {
+	var bands = client.bands || {};
+	var names = [];
+	var label = common.clientLabel(hostHints, common.deviceOverrides(), mac);
+	var extra = E('div', { 'class': 'roamd-row-extra', 'style': 'display:none' });
+	var lines = [
+		E('div', {}, '802.11v %s'.format(client.btm ? _('yes') : _('no'))),
+		E('div', {}, '802.11k %s'.format(client.rrm ? _('yes') : _('no'))),
+		E('div', {}, '%s %d'.format(_('Steering attempts'), client.steer_count || 0))
+	];
+
+	for (var b in bands)
+		if (bands[b].seen)
+			names.push(b);
+
+	names.sort(function(a, c) {
+		return common.bandKind(a) < common.bandKind(c) ? -1 : 1;
+	});
+
+	names.forEach(function(b) {
+		var serving = common.bandKind(b) === common.bandKind(iface.band);
+
+		lines.push(E('div', {}, [
+			common.bandLabel(b) + ' ',
+			common.dbmText(bands[b].signal, { serving: serving })
+		]));
+	});
+
+	dom.content(extra, lines);
+
+	return E('div', {}, [
+		E('div', { 'class': 'roamd-row' }, [
+			E('div', { 'class': 'roamd-row-main' },
+				common.macCell(label, mac)),
+			E('span', {}, common.bandLabel(iface.band)),
+			E('span', { 'class': 'roamd-client-signal', 'title': _('Signal') }, [
+				E('span', { 'class': 'roamd-signal-bars', 'aria-hidden': 'true' },
+					[ 0, 1, 2, 3 ].map(function(level) {
+						var signal = common.signed(client.signal);
+						return E('i', { 'class': signal && signal >= -85 + level * 10 ? 'is-on' : '' });
+					})),
+				common.dbmText(client.signal, { serving: true })
+			]),
+			E('span', { 'class': 'roamd-muted', 'title': _('Uptime') }, '%t'.format(client.connected || 0))
+		].concat(E('button', {
+			'class': 'btn cbi-button',
+			'aria-expanded': 'false',
+			'click': function() {
+				extra.style.display = extra.style.display ? '' : 'none';
+				this.setAttribute('aria-expanded', extra.style.display === '' ? 'true' : 'false');
+			}
+		}, _('Details')))),
+		extra
+	]);
+}
+
+function ifaceCard(name, iface) {
 	var info = iface.roaming || {};
 	var state = PAIR_STATE[info.state] || PAIR_STATE.broken;
 	var issues = info.issues || [];
-	var lines = [
-		E('span', { 'style': 'color:%s;font-weight:bold'.format(state.color) }, state.text)
+	var clients = [];
+	var cmap = iface.clients || {};
+	var kind = info.state === 'ok' ? 'ok' : (info.state === 'degraded' ? 'warn' : 'bad');
+	var roam = [
+		E('span', { 'class': 'roamd-state roamd-state-' + kind }, state.text)
 	];
 
 	if (info.peer && !issues.length)
-		lines.push(E('small', {}, [ E('br'), _('paired with %s').format(info.peer) ]));
+		roam.push(E('div', { 'class': 'roamd-muted' }, _('paired with %s').format(info.peer)));
 
 	issues.forEach(function (code) {
-		lines.push(E('small', {}, [ E('br'), PAIR_TEXT[code] || code ]));
+		roam.push(E('div', { 'class': 'roamd-muted' }, PAIR_TEXT[code] || code));
 	});
 
-	return E('span', {}, lines);
+	for (var mac in cmap)
+		clients.push(clientBlock(mac, cmap[mac], iface));
+
+	return E('article', { 'class': 'roamd-card roamd-radio-card' + (iface.active ? '' : ' roamd-card-off') }, [
+		E('div', { 'class': 'roamd-card-head' }, [
+			E('div', { 'class': 'roamd-card-id' }, [
+				E('div', { 'class': 'roamd-title' }, iface.band
+					? '%s · %s %s'.format(common.bandLabel(iface.band), _('Channel'), iface.channel || '—')
+					: (iface.ssid || name)),
+				E('div', { 'class': 'roamd-sub', 'title': name }, [
+					iface.ssid || name,
+					' · ',
+					'%s %s'.format(clients.length, _('Clients'))
+				])
+			]),
+			E('span', {
+				'class': iface.active ? 'roamd-state roamd-state-ok' : 'roamd-state roamd-state-off'
+			}, iface.active ? _('running') : _('down'))
+		]),
+		E('div', { 'class': 'roamd-roam' }, [
+			E('div', { 'class': 'roamd-k' }, _('Roaming')),
+			E('div', {}, roam)
+		]),
+		clients.length
+			? E('div', {}, clients)
+			: E('div', { 'class': 'roamd-muted' }, _('No connected clients'))
+	]);
+}
+
+function renderBoard() {
+	var ifaces = statusData.interfaces || {};
+	var names = [];
+
+	for (var name in ifaces)
+		names.push(name);
+
+	return E('div', { 'class': 'roamd-overview' }, [
+		renderSummary(),
+		E('h3', {}, _('Wireless interfaces')),
+		names.length
+			? E('div', { 'class': 'roamd-grid' }, names.map(function (name) {
+				return ifaceCard(name, ifaces[name]);
+			}))
+			: E('div', { 'class': 'roamd-empty' }, E('em', {}, _('No wireless interfaces found')))
+	]);
 }
 
 function eachClient(callback) {
@@ -84,80 +322,6 @@ function eachClient(callback) {
 	}
 }
 
-function renderInterfaces() {
-	var ifaces = statusData.interfaces || {};
-	var rows = [];
-
-	for (var name in ifaces) {
-		var i = ifaces[name];
-
-		rows.push([
-			name,
-			i.ssid || '-',
-			common.bandLabel(i.band),
-			i.channel || '-',
-			i.active ? _('running') : _('down'),
-			roamingCell(i)
-		]);
-	}
-
-	var table = E('table', { 'class': 'table cbi-section-table' }, [
-		E('tr', { 'class': 'tr table-titles' }, [
-			E('th', { 'class': 'th' }, _('Interface')),
-			E('th', { 'class': 'th' }, _('SSID')),
-			E('th', { 'class': 'th' }, _('Band')),
-			E('th', { 'class': 'th' }, _('Channel')),
-			E('th', { 'class': 'th' }, _('State')),
-			E('th', { 'class': 'th' }, _('Roaming'))
-		])
-	]);
-
-	cbi_update_table(table, rows, E('em', {}, _('No wireless interfaces found')));
-
-	return table;
-}
-
-function renderClients() {
-	var rows = [];
-
-	eachClient(function (mac, client, ifname, iface) {
-		var bands = client.bands || {};
-		var perBand = [];
-
-		for (var b in bands) {
-			if (bands[b].seen)
-				perBand.push('%s: %s'.format(common.bandLabel(b), formatSignal(bands[b].signal)));
-		}
-
-		rows.push([
-			clientCell(mac),
-			'%s (%s)'.format(ifname, common.bandLabel(iface.band)),
-			formatSignal(client.signal),
-			'%t'.format(client.connected || 0),
-			perBand.length ? perBand.join(', ') : E('em', {}, _('unknown')),
-			client.btm ? _('yes') : _('no'),
-			client.rrm ? _('yes') : _('no'),
-			String(client.steer_count || 0)
-		]);
-	});
-
-	var table = E('table', { 'class': 'table cbi-section-table' }, [
-		E('tr', { 'class': 'tr table-titles' }, [
-			E('th', { 'class': 'th' }, _('Client')),
-			E('th', { 'class': 'th' }, _('Connected to')),
-			E('th', { 'class': 'th' }, _('Signal')),
-			E('th', { 'class': 'th' }, _('Uptime')),
-			E('th', { 'class': 'th' }, _('Signal per band')),
-			E('th', { 'class': 'th' }, '802.11v'),
-			E('th', { 'class': 'th' }, '802.11k'),
-			E('th', { 'class': 'th' }, _('Steering attempts'))
-		])
-	]);
-
-	cbi_update_table(table, rows, E('em', {}, _('No connected clients')));
-
-	return table;
-}
 
 var WIZARD_NETWORK = 'lan';
 var DEFAULT_SSID = 'OpenWrt';
@@ -181,7 +345,14 @@ function deviceBand(section) {
 }
 
 function bandGroup(band) {
-	return (band === '2g') ? 'low' : 'high';
+	if (band === '2g' || band === '2.4' || band === '2')
+		return 'low';
+
+	/* 6 GHz is its own band. It is not a 5 GHz radio. */
+	if (band === '6g' || band === '6')
+		return 'six';
+
+	return 'high';
 }
 
 function bandTitle(band) {
@@ -217,6 +388,8 @@ function wizardProbe() {
 
 		if (!band)
 			continue;
+		if (bandGroup(band) === 'six' && !L.hasSystemFeature('hostapd', 'sae'))
+			return { ok: false, reason: 'no_sae_6' };
 
 		radios.push({
 			name: devices[i]['.name'],
@@ -231,7 +404,14 @@ function wizardProbe() {
 	if (!radios.length)
 		return { ok: false, reason: 'no_radio' };
 
-	if (!groups.low || !groups.high)
+	var bands = 0;
+
+	for (var group in groups)
+		if (groups[group])
+			bands++;
+
+	/* 2.4, 5 and 6 GHz each count. Two 5 GHz radios are still one band. */
+	if (bands < 2)
 		return { ok: false, reason: 'single_band', radios: radios };
 
 	return {
@@ -247,10 +427,13 @@ function probeMessage(reason) {
 	if (reason === 'no_hostapd')
 		return _('This system has no hostapd with ubus support, so a roaming network cannot be created.');
 
+	if (reason === 'no_sae_6')
+		return _('A 6 GHz radio requires WPA3 support. No settings were changed.');
+
 	if (reason === 'no_radio')
 		return _('No wireless radios were found on this device.');
 
-	return _('This device has radios of one band only. Roaming between 2.4 GHz and 5 GHz needs at least two radios on different bands.');
+		return _('This device has radios of one band only. Roaming needs radios on at least two different bands (2.4, 5 or 6 GHz).');
 }
 
 function buildPlan(probe, ssid) {
@@ -318,7 +501,9 @@ function applyWizard(probe, ssid, encryption, key) {
 		uci.set('wireless', sid, 'mode', 'ap');
 		uci.set('wireless', sid, 'network', network);
 		uci.set('wireless', sid, 'ssid', ssid);
-		uci.set('wireless', sid, 'encryption', encryption);
+		uci.set('wireless', sid, 'encryption', entry.radio.group === 'six' ? 'sae' : encryption);
+		if (entry.radio.group === 'six')
+			uci.set('wireless', sid, 'ieee80211w', '2');
 		uci.set('wireless', sid, 'key', key);
 		uci.unset('wireless', sid, 'disabled');
 		uci.unset('wireless', entry.radio.name, 'disabled');
@@ -332,7 +517,7 @@ function applyWizard(probe, ssid, encryption, key) {
 }
 
 function showUnsupported(probe) {
-	ui.showModal(_('Roaming network wizard'), [
+	common.showModal(_('Roaming network wizard'), [
 		E('p', { 'class': 'alert-message warning' }, probeMessage(probe.reason)),
 		E('p', {}, _('Nothing has been changed.')),
 		E('div', { 'class': 'right' }, [
@@ -358,7 +543,8 @@ function showWizard(probe) {
 		'placeholder': _('at least 8 characters')
 	});
 
-	var encSelect = E('select', { 'class': 'cbi-input-select' }, [
+	var has6 = probe.radios.some(function(r) { return r.group === 'six'; });
+	var encSelect = E('select', { 'class': 'cbi-input-select' }, has6 ? [] : [
 		E('option', { 'value': 'psk2' }, _('WPA2 (compatible with everything)'))
 	]);
 
@@ -375,6 +561,11 @@ function showWizard(probe) {
 	});
 
 	var notes = [];
+
+	if (has6) {
+		encSelect.value = 'sae';
+		notes.push(E('p', {}, _('6 GHz uses WPA3-SAE only, including in mixed mode.')));
+	}
 
 	if (!probe.ft)
 		notes.push(E('p', { 'class': 'alert-message warning' },
@@ -414,12 +605,12 @@ function showWizard(probe) {
 			return;
 		}
 
-		ui.showModal(_('Roaming network wizard'), [
+		common.showModal(_('Roaming network wizard'), [
 			E('p', { 'class': 'spinning' }, _('Creating the network…'))
 		]);
 
 		applyWizard(check, ssid, encryption, key).catch(function (err) {
-			ui.showModal(_('Roaming network wizard'), [
+			common.showModal(_('Roaming network wizard'), [
 				E('p', { 'class': 'alert-message danger' }, '%h'.format(err)),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Close'))
@@ -428,7 +619,7 @@ function showWizard(probe) {
 		});
 	}
 
-	ui.showModal(_('Roaming network wizard'), [
+	common.showModal(_('Roaming network wizard'), [
 		E('p', {}, _('Creates one network on every band with the same name and password, and turns roaming on. Channel, width and other details can be adjusted later under Network → Wireless.')),
 		E('p', {}, _('Radios that will be used:')),
 		E('ul', {}, summary),
@@ -469,11 +660,8 @@ function renderWizardButton() {
 
 function renderStatus() {
 	return E('div', {}, [
-		E('h3', {}, _('Wireless interfaces')),
-		E('div', { 'id': 'roamd-ifaces' }, renderInterfaces()),
-		common.isNode(meshState) ? '' : renderWizardButton(),
-		E('h3', {}, _('Clients')),
-		E('div', { 'id': 'roamd-clients' }, renderClients())
+		E('div', { 'id': 'roamd-ifaces' }, renderBoard()),
+		common.isNode(meshState) ? '' : renderWizardButton()
 	]);
 }
 
@@ -508,22 +696,19 @@ return view.extend({
 	render: function (data) {
 		var m, s, sub, o;
 
+		common.ensureStyle();
 		statusData = data[0] || {};
 		hostHints = data[1] || {};
 		meshState = data[2] || {};
 
 		poll.add(function () {
 			return callStatus().then(function (res) {
-				var ifaces = document.getElementById('roamd-ifaces');
-				var clients = document.getElementById('roamd-clients');
+				var board = document.getElementById('roamd-ifaces');
 
 				statusData = res || {};
 
-				if (ifaces)
-					dom.content(ifaces, renderInterfaces());
-
-				if (clients)
-					dom.content(clients, renderClients());
+				if (board)
+					dom.content(board, renderBoard());
 			});
 		}, 5);
 
@@ -551,6 +736,7 @@ return view.extend({
 
 		o = s.taboption('general', form.ListValue, 'prefer_band', _('Preferred band'));
 		o.value('5', _('5 GHz'));
+		o.value('6', _('6 GHz'));
 		o.value('2', _('2.4 GHz'));
 		o.value('none', _('No preference'));
 		o.default = '5';
@@ -587,6 +773,10 @@ return view.extend({
 			null, _('The defaults suit most homes. Change them only if the behaviour does not suit you.'));
 		sub = o.subsection;
 		sub.addremove = false;
+
+		if (!common.isNode(meshState))
+			sub.option(TuneButton, '_tune', _('Tune from the transition log'),
+				_('Suggest the weak-signal level and signal margins from completed moves. Review the recommendation before applying.'));
 
 		o = sub.option(form.Value, 'rssi_good', _('Good signal'),
 			_('Above this level the preferred band is considered usable and the client is steered to it.'));
@@ -661,6 +851,56 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.default = '20000';
 
+		o = sub.option(form.Value, 'bandwidth_threshold', _('Receive rate limit'),
+			_('Do not steer a client while it is receiving faster than this many Mbit/s. The figure is traffic measured from byte counters, not the PHY rate. 0 turns the check off.'));
+		o.datatype = 'uinteger';
+		o.default = '6';
+
+		o = sub.option(form.Flag, 'use_station_count', _('Prefer the less crowded access point'),
+			_('When the signal is a tie, choose the access point with fewer connected clients.'));
+		o.default = '0';
+
+		o = sub.option(form.Value, 'max_station_diff', _('Client-count difference'),
+			_('The other access point wins that tie only when it has more than this many fewer clients. Two candidate access points are compared by their full counts. The client is subtracted only from the access point it is associated with.'));
+		o.datatype = 'range(1,100)';
+		o.default = '1';
+		o.depends('use_station_count', '1');
+
+		o = sub.option(form.Value, 'load_balancing_threshold', _('Load-balance difference'),
+			_('Ask a client to move when another access point has at least this many fewer clients and the signal there is not worse. 0 turns this off.'));
+		o.datatype = 'uinteger';
+		o.default = '0';
+
+		o = sub.option(form.Value, 'chan_util_val', _('Quiet channel'),
+			_('Channel utilization at or below this (0–255, as hostapd reports it) counts as a quiet channel when the signal is a tie.'));
+		o.datatype = 'range(0,255)';
+		o.default = '140';
+
+		o = sub.option(form.Value, 'max_chan_util_val', _('Busy channel'),
+			_('Channel utilization above this (0–255) makes an access point a worse target. A small signal gain does not move a client there, and a client on a channel this busy may be asked to move to a quieter one.'));
+		o.datatype = 'range(0,255)';
+		o.default = '170';
+
+		o = sub.option(form.Value, 'chan_util_avg_period', _('Utilization average'),
+			_('How many hostapd samples to average before the channel-utilization figure is updated. The figure stays unknown until that many samples exist.'));
+		o.datatype = 'range(1,60)';
+		o.default = '3';
+
+		o = sub.option(form.Value, 'load_kick_threshold', _('Channel load limit'),
+			_('Also treat a channel as busy when its utilization is above this percent and it has at least the minimum number of clients. The client is asked to move, not disconnected. 0 turns this off.'));
+		o.datatype = 'range(0,100)';
+		o.default = '0';
+
+		o = sub.option(form.Value, 'load_kick_min_clients', _('Clients before load matters'),
+			_('The channel-load percent is ignored until the access point has at least this many clients.'));
+		o.datatype = 'uinteger';
+		o.default = '10';
+
+		o = sub.option(form.Value, 'initial_connect_delay', _('Probe response delay'),
+			_('Milliseconds to wait before answering probes from a client that has just been heard, so neighbouring access points hear it too. A later attempt starts the wait again. Authentication and association are not delayed. 0 answers at once.'));
+		o.datatype = 'uinteger';
+		o.default = '0';
+
 		o = sub.option(form.ListValue, 'log_level', _('Log level'));
 		o.value('0', _('Errors only'));
 		o.value('1', _('Normal'));
@@ -676,6 +916,7 @@ return view.extend({
 
 		if (!common.isNode(meshState))
 			return m.render().then(function (node) {
+				node.classList.add('roamd-ui');
 				node.addEventListener('cbi-tab-active', toggleActions, true);
 				return node;
 			});
@@ -684,7 +925,7 @@ return view.extend({
 		this.handleReset = null;
 
 		return m.render().then(function (form) {
-			return E('div', {}, [ common.controlBanner(meshState), form ]);
+			return E('div', { 'class': 'roamd-ui' }, [ common.controlBanner(meshState), form ]);
 		});
 	}
 });

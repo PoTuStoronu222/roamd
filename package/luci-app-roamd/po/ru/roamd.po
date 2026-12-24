@@ -205,6 +205,66 @@ msgstr "Интервал запроса маяков"
 msgid "Milliseconds between 802.11k measurements of the other band."
 msgstr "Миллисекунды между измерениями другого диапазона по 802.11k."
 
+msgid "Receive rate limit"
+msgstr "Порог скорости приёма"
+
+msgid "Do not steer a client while it is receiving faster than this many Mbit/s. The figure is traffic measured from byte counters, not the PHY rate. 0 turns the check off."
+msgstr "Не переводить клиента, пока он принимает быстрее этого числа Мбит/с. Цифра — трафик по счётчикам байт, а не скорость PHY. 0 — проверка выключена."
+
+msgid "Prefer the less crowded access point"
+msgstr "Предпочитать менее загруженную точку"
+
+msgid "When the signal is a tie, choose the access point with fewer connected clients."
+msgstr "Если сигнал одинаковый, выбирать точку, к которой подключено меньше клиентов."
+
+msgid "Client-count difference"
+msgstr "Разница в числе клиентов"
+
+msgid "The other access point wins that tie only when it has more than this many fewer clients. Two candidate access points are compared by their full counts. The client is subtracted only from the access point it is associated with."
+msgstr "Другая точка побеждает при равенстве, только если клиентов на ней меньше и разница больше этого числа. Две точки-кандидата сравниваются полными числами. Клиент вычитается только из счётчика точки, где он подключён."
+
+msgid "Load-balance difference"
+msgstr "Порог балансировки"
+
+msgid "Ask a client to move when another access point has at least this many fewer clients and the signal there is not worse. 0 turns this off."
+msgstr "Просить клиента перейти на точку, где клиентов меньше хотя бы на это число, если сигнал там не хуже. 0 — выключено."
+
+msgid "Quiet channel"
+msgstr "Тихий канал"
+
+msgid "Channel utilization at or below this (0–255, as hostapd reports it) counts as a quiet channel when the signal is a tie."
+msgstr "Загрузка канала не выше этого значения (0–255, как её отдаёт hostapd) считается тихим каналом, когда сигнал одинаковый."
+
+msgid "Busy channel"
+msgstr "Занятый канал"
+
+msgid "Channel utilization above this (0–255) makes an access point a worse target. A small signal gain does not move a client there, and a client on a channel this busy may be asked to move to a quieter one."
+msgstr "Загрузка канала выше этого значения (0–255) делает точку худшей целью. Ради небольшого выигрыша в сигнале туда не переводят, а с такого канала клиента могут попросить уйти на более свободный."
+
+msgid "Utilization average"
+msgstr "Усреднение загрузки"
+
+msgid "How many hostapd samples to average before the channel-utilization figure is updated. The figure stays unknown until that many samples exist."
+msgstr "Сколько отсчётов hostapd усреднять, прежде чем обновить цифру загрузки канала. Пока их меньше, цифра неизвестна."
+
+msgid "Channel load limit"
+msgstr "Предел загрузки канала"
+
+msgid "Also treat a channel as busy when its utilization is above this percent and it has at least the minimum number of clients. The client is asked to move, not disconnected. 0 turns this off."
+msgstr "Считать канал занятым, если его загрузка выше этого процента и клиентов не меньше минимума. Клиента просят перейти, а не отключают. 0 — выключено."
+
+msgid "Clients before load matters"
+msgstr "Клиентов до учёта загрузки"
+
+msgid "The channel-load percent is ignored until the access point has at least this many clients."
+msgstr "Процент загрузки канала не учитывают, пока на точке меньше этого числа клиентов."
+
+msgid "Probe response delay"
+msgstr "Задержка ответа на поиск"
+
+msgid "Milliseconds to wait before answering probes from a client that has just been heard, so neighbouring access points hear it too. A later attempt starts the wait again. Authentication and association are not delayed. 0 answers at once."
+msgstr "Сколько миллисекунд не отвечать на probe только что услышанного клиента, чтобы его услышали и соседние точки. Повторный заход запускает ожидание заново. Аутентификацию и ассоциацию это не задерживает. 0 — отвечать сразу."
+
 msgid "Log level"
 msgstr "Уровень журнала"
 
@@ -235,6 +295,15 @@ msgstr "Диапазон"
 msgid "Channel"
 msgstr "Канал"
 
+msgid "web"
+msgstr "веб"
+
+msgid "Scan"
+msgstr "Искать"
+
+msgid "All nodes"
+msgstr "Все узлы"
+
 msgid "State"
 msgstr "Состояние"
 
@@ -264,6 +333,9 @@ msgstr "Сигнал"
 
 msgid "Uptime"
 msgstr "Время в сети"
+
+msgid "Throughput"
+msgstr "Загрузка"
 
 msgid "Signal per band"
 msgstr "Сигнал по диапазонам"
@@ -349,8 +421,8 @@ msgstr "В системе нет hostapd с поддержкой ubus — соз
 msgid "No wireless radios were found on this device."
 msgstr "На устройстве не найдено ни одного радиоинтерфейса."
 
-msgid "This device has radios of one band only. Roaming between 2.4 GHz and 5 GHz needs at least two radios on different bands."
-msgstr "На устройстве есть радиоинтерфейсы только одного диапазона. Для роуминга между 2,4 ГГц и 5 ГГц нужно минимум два радиоинтерфейса разных диапазонов."
+msgid "This device has radios of one band only. Roaming needs radios on at least two different bands (2.4, 5 or 6 GHz)."
+msgstr "На устройстве есть радиоинтерфейсы только одного диапазона. Для роуминга нужны радиоинтерфейсы минимум двух разных диапазонов: 2,4, 5 или 6 ГГц."
 
 msgid "This hostapd build has no 802.11r support. Roaming will work through 802.11k and 802.11v, but transitions will be slower."
 msgstr "Установленная сборка hostapd не поддерживает 802.11r. Роуминг будет работать через 802.11k и 802.11v, но переходы станут медленнее."
@@ -425,11 +497,11 @@ msgstr "Автоматическое обновление"
 msgid "Backhaul key"
 msgstr "Ключ транспортной сети"
 
-msgid "dB. How much weaker than 2.4 GHz the 5 GHz signal may be and still be chosen."
-msgstr "дБ. Насколько 5 ГГц может уступать 2,4 ГГц и всё равно быть выбранным."
+msgid "dB. How much weaker than 2.4 GHz a 5 or 6 GHz signal may be and still be chosen."
+msgstr "дБ. Насколько 5 или 6 ГГц может уступать 2,4 ГГц и всё равно быть выбранным."
 
-msgid "dBm. Below this level 5 GHz is not chosen."
-msgstr "дБм. Слабее этого уровня 5 ГГц не выбирается."
+msgid "dBm. Below this level a 5 or 6 GHz parent is not chosen while 2.4 GHz is usable."
+msgstr "дБм. Слабее этого уровня 5 или 6 ГГц не выбирается, пока 2,4 ГГц пригоден."
 
 msgid "Backhaul network name"
 msgstr "Имя транспортной сети"
@@ -583,6 +655,9 @@ msgstr "подключение"
 
 msgid "controller"
 msgstr "контроллер"
+
+msgid "node"
+msgstr "узел"
 
 msgid "disconnected"
 msgstr "отключение"
@@ -1232,8 +1307,8 @@ msgstr "Поведение узлов"
 msgid "Allow access to the node web interface"
 msgstr "Разблокировать доступ к веб-интерфейсу узлов"
 
-msgid "Off by default: on a node only the controller is allowed to reach the web interface, everyone else is refused by the node firewall. When enabled, the node address in the table becomes a link."
-msgstr "По умолчанию выключено: на узле веб-интерфейс доступен только контроллеру, всем остальным отказывает межсетевой экран узла. При включении адрес узла в таблице становится ссылкой."
+msgid "Off by default: on a node only the controller is allowed to reach the web interface, everyone else is refused by the node firewall. When enabled, a link appears next to the node name."
+msgstr "По умолчанию выключено: на узле веб-интерфейс доступен только контроллеру, всем остальным отказывает межсетевой экран узла. При включении рядом с именем узла появляется ссылка."
 
 
 msgid "The web interface of every node will become reachable from the local network."
@@ -1292,3 +1367,142 @@ msgstr "Подготовка"
 
 msgid "dBm"
 msgstr "дБм"
+
+msgid "stale"
+msgstr "устарело"
+
+msgid "Roaming status unavailable"
+msgstr "Статус роуминга недоступен"
+
+msgid "Roaming disabled"
+msgstr "Роуминг выключен"
+
+msgid "No active roaming interfaces"
+msgstr "Нет активных интерфейсов роуминга"
+
+msgid "No matching radio interface"
+msgstr "Нет парного радиоинтерфейса"
+
+msgid "A matching radio interface is disabled"
+msgstr "Парный радиоинтерфейс выключен"
+
+msgid "Wi-Fi passwords differ"
+msgstr "Пароли Wi-Fi различаются"
+
+msgid "Networks differ"
+msgstr "Сети различаются"
+
+msgid "802.11k is disabled"
+msgstr "802.11k выключен"
+
+msgid "802.11v is disabled"
+msgstr "802.11v выключен"
+
+msgid "802.11r settings differ"
+msgstr "Настройки 802.11r различаются"
+
+msgid "Neighbor report unavailable"
+msgstr "Отчёт о соседях недоступен"
+
+msgid "Tune from the transition log"
+msgstr "Подобрать по журналу переходов"
+
+msgid "Set the weak-signal level and the signal margins from moves in the transition log. This runs once, when you press the button, and does not disconnect anyone."
+msgstr "По журналу переходов выставить уровень слабого сигнала и требуемый запас. Кнопка срабатывает один раз и никого не отключает."
+
+msgid "Tune"
+msgstr "Подобрать"
+
+msgid "Roaming thresholds"
+msgstr "Пороги роуминга"
+
+msgid "Nothing was changed. The transition log does not yet show enough finished moves."
+msgstr "Ничего не изменено. В журнале переходов пока мало завершённых переходов."
+
+msgid "Nothing was changed. The saved values already match the transition log."
+msgstr "Ничего не изменено. Сохранённые значения уже соответствуют журналу переходов."
+
+msgid "Handoffs can start earlier: a neighbour keeps clients and the moves stay put, so the weak-signal level and the required margin were relaxed."
+msgstr "Переход можно начинать раньше: сосед удерживает клиентов, переходы закрепляются, поэтому уровень слабого сигнала и требуемый запас ослаблены."
+
+msgid "Clients bounce between the same places, so a handoff now waits for a weaker signal and a larger margin."
+msgstr "Клиенты мечутся между одними и теми же местами, поэтому переход теперь ждёт более слабого сигнала и большего запаса."
+
+msgid "Some places keep clients and others bounce, so the margins were moved separately."
+msgstr "Где-то клиенты остаются, а где-то мечутся, поэтому запасы сдвинуты по отдельности."
+
+msgid "Moves %d, stays %d, failed requests %d, bounces %d."
+msgstr "Переходов: %d, удержаний: %d, неудачных запросов: %d, метаний: %d."
+
+msgid "Weak signal: %d dBm → %d dBm"
+msgstr "Слабый сигнал: %d дБм → %d дБм"
+
+msgid "Device difference: %d dB → %d dB"
+msgstr "Разница между устройствами: %d дБ → %d дБ"
+
+msgid "Band difference: %d dB → %d dB"
+msgstr "Разница между диапазонами: %d дБ → %d дБ"
+
+msgid "The transition log could not be read."
+msgstr "Не удалось прочитать журнал переходов."
+
+msgid "Dashboard"
+msgstr "Панель"
+
+msgid "Map"
+msgstr "Карта"
+
+msgid "View"
+msgstr "Вид"
+
+msgid "Show clients"
+msgstr "Показать устройства"
+
+msgid "Radio"
+msgstr "Радио"
+
+msgid "Parent unknown"
+msgstr "Родитель неизвестен"
+
+msgid "Loading clients…"
+msgstr "Загрузка устройств…"
+
+msgid "Clients could not be loaded"
+msgstr "Не удалось загрузить устройства"
+
+msgid "Zoom in"
+msgstr "Приблизить"
+
+msgid "Zoom out"
+msgstr "Отдалить"
+
+msgid "Show all"
+msgstr "Вместить"
+
+msgid "Reset layout"
+msgstr "Сбросить расположение"
+
+
+msgid "only 6 GHz"
+msgstr "только 6 ГГц"
+
+msgid "all bands"
+msgstr "все диапазоны"
+
+msgid "Suggested thresholds. No changes have been made."
+msgstr "Рекомендуемые пороги. Настройки ещё не изменены."
+
+msgid "Thresholds were not changed. Refresh the recommendation before applying."
+msgstr "Пороги не изменены. Обновите рекомендации перед применением."
+
+msgid "Could not apply the roaming thresholds."
+msgstr "Не удалось применить пороги роуминга."
+
+msgid "Suggest the weak-signal level and signal margins from completed moves. Review the recommendation before applying."
+msgstr "Предлагает пороги сигнала и разницы по завершённым переходам. Проверьте рекомендации перед применением."
+
+msgid "A 6 GHz radio requires WPA3 support. No settings were changed."
+msgstr "Для диапазона 6 ГГц требуется WPA3. Настройки не изменены."
+
+msgid "6 GHz uses WPA3-SAE only, including in mixed mode."
+msgstr "В диапазоне 6 ГГц используется только WPA3-SAE, в том числе в смешанном режиме."

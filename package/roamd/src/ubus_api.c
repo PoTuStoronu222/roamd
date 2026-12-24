@@ -6,6 +6,7 @@
 
 #include "roamd.h"
 #include "mesh.h"
+#include "tune.h"
 
 static struct blob_buf b;
 
@@ -16,6 +17,8 @@ static const char *prefer_name(void)
 		return "2.4";
 	case PREFER_HIGH:
 		return "5";
+	case PREFER_6:
+		return "6";
 	default:
 		return "none";
 	}
@@ -28,6 +31,8 @@ static const char *lock_name(enum roam_lock lock)
 		return "2.4";
 	case LOCK_HIGH:
 		return "5";
+	case LOCK_6:
+		return "6";
 	default:
 		return "both";
 	}
@@ -779,6 +784,29 @@ static int roamd_mesh_log_ingest(struct ubus_context *ctx, struct ubus_object *o
 	return 0;
 }
 
+static const struct blobmsg_policy tune_policy[] = {
+	{ .name = "expected", .type = BLOBMSG_TYPE_STRING }
+};
+
+static int roamd_tune(struct ubus_context *ctx, struct ubus_object *obj,
+		      struct ubus_request_data *req, const char *method,
+		      struct blob_attr *msg)
+{
+	struct blob_attr *tb[ARRAY_SIZE(tune_policy)] = { 0 };
+
+	if (mesh.role != MESH_CONTROLLER)
+		return UBUS_STATUS_PERMISSION_DENIED;
+	if (msg)
+		blobmsg_parse(tune_policy, ARRAY_SIZE(tune_policy), tb,
+			      blob_data(msg), blob_len(msg));
+
+	blob_buf_init(&b, 0);
+	roam_tune_apply(&b, tb[0] ? blobmsg_get_string(tb[0]) : NULL);
+	ubus_send_reply(ctx, req, b.head);
+
+	return 0;
+}
+
 static const struct ubus_method roamd_methods[] = {
 	UBUS_METHOD_NOARG("status", roamd_status),
 	UBUS_METHOD_NOARG("config", roamd_config),
@@ -808,6 +836,7 @@ static const struct ubus_method roamd_methods[] = {
 	UBUS_METHOD_NOARG("mesh_neighbors", roamd_mesh_neighbors),
 	UBUS_METHOD_NOARG("mesh_log", roamd_mesh_log),
 	UBUS_METHOD("mesh_log_ingest", roamd_mesh_log_ingest, ingest_policy),
+	UBUS_METHOD("tune", roamd_tune, tune_policy),
 };
 
 static struct ubus_object_type roamd_type =

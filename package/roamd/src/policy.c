@@ -19,7 +19,14 @@ static struct blob_buf b;
 
 static enum roam_band preferred_band(void)
 {
-	return config.prefer == PREFER_LOW ? BAND_LOW : BAND_HIGH;
+	switch (config.prefer) {
+	case PREFER_LOW:
+		return BAND_LOW;
+	case PREFER_6:
+		return BAND_6;
+	default:
+		return BAND_HIGH;
+	}
 }
 
 static const char *bss_nr_string(const struct roam_bss *bss)
@@ -70,6 +77,11 @@ bool roam_policy_allow(struct roam_sta *sta, struct roam_bss *bss, enum roam_eve
 	if (bss->band == want)
 		return true;
 
+	/* 6 GHz is not the inflated 2.4 GHz band. Do not hide it to push a
+	 * client onto 5 GHz. */
+	if (bss->band == BAND_6 && want != BAND_6)
+		return true;
+
 	pref = &sta->band[want];
 	cur = &sta->band[bss->band];
 
@@ -85,8 +97,15 @@ bool roam_policy_allow(struct roam_sta *sta, struct roam_bss *bss, enum roam_eve
 	if (pref->signal < config.rssi_good)
 		goto allow;
 
-	if (cur->signal != ROAMD_NO_SIGNAL && cur->signal - pref->signal >= config.rssi_diff)
+	/* Onto 6 GHz only when it is actually stronger. The 30 dB margin would
+	 * hide 5 GHz whenever 6 GHz is merely good. */
+	if (want == BAND_6) {
+		if (cur->signal == ROAMD_NO_SIGNAL || pref->signal <= cur->signal)
+			goto allow;
+	} else if (cur->signal != ROAMD_NO_SIGNAL &&
+		   cur->signal - pref->signal >= config.rssi_diff) {
 		goto allow;
+	}
 
 	if (!cur->deny_start)
 		cur->deny_start = roam_now;
@@ -107,6 +126,7 @@ allow:
 	return true;
 }
 
+/* a client that ignored steer_retries requests stays quiet until it reconnects */
 static bool beacon_req_silenced(const struct roam_sta *sta)
 {
 	return sta->beacon_req_silent >= config.steer_retries;
@@ -149,6 +169,12 @@ static void policy_beacon_request(struct roam_sta *sta, struct roam_bss *from, s
 	beacon_req_send(sta, from, to->ssid, to->op_class, to->channel);
 }
 
+/*
+ * Measure this network on the other devices of the system. A connected phone
+ * rarely probes, so without this the controller hardly ever hears it elsewhere.
+ * The client's own channel is in the rotation too: the controller compares the
+ * client's view of both BSSes, not the client's view against the AP's.
+ */
 static void policy_mesh_measure(struct roam_sta *sta, struct roam_bss *bss, unsigned int *budget)
 {
 	struct mesh_channel ch[MESH_MEASURE_CHANNELS] = {
@@ -160,6 +186,7 @@ static void policy_mesh_measure(struct roam_sta *sta, struct roam_bss *bss, unsi
 	if (!sta->rrm || !config.neighbor_reports || !bss->op_class || !*budget)
 		return;
 
+	/* a strong link is not worth the phone's airtime and battery */
 	if (here == ROAMD_NO_SIGNAL || here >= config.rssi_good)
 		return;
 
@@ -263,6 +290,100 @@ bool roam_policy_can_steer(const struct roam_sta *sta)
 	return !sta->last_steer || roam_now - sta->last_steer >= STEER_RETRY_INTERVAL;
 }
 
+/* rx_kbit is the measured receive throughput, from the increase of hostapd
+ * bytes.rx. A client above bandwidth_threshold (Mbit/s) is left alone. */
+bool roam_policy_rate_busy(uint32_t rx_kbit, bool known)
+{
+	uint32_t limit;
+
+	if (!known || config.bandwidth_threshold <= 0)
+		return false;
+
+	if (config.bandwidth_threshold > 4000000)
+		return false;
+
+	limit = (uint32_t)config.bandwidth_threshold * 1000;
+
+	return rx_kbit > limit;
+}
+
+/* Hold the probe response until neighbouring APs have also heard the client.
+ * Auth and assoc are not held: this is not a rejection. The window starts at
+ * roam_sta_arm_probe(), which re-arms a later attempt. */
+bool roam_policy_delay_probe(const struct roam_sta *sta)
+{
+	if (!config.initial_connect_delay || !sta || sta->bss || !sta->probe_from)
+		return false;
+
+	return roam_now - sta->probe_from < config.initial_connect_delay;
+}
+
+bool roam_air_busy(const struct roam_air *air)
+{
+	bool util_busy = false;
+
+	if (!air)
+		return false;
+
+	if (air->util >= 0 && config.max_chan_util_val > 0 &&
+	    air->util > config.max_chan_util_val)
+		util_busy = true;
+
+	if (config.load_kick_threshold && air->util >= 0 && air->stations >= 0 &&
+	    air->stations >= (int)config.load_kick_min_clients &&
+	    air->util * 100 / 255 > (int)config.load_kick_threshold)
+		util_busy = true;
+
+	return util_busy;
+}
+
+/* 1 quiet, 0 ordinary or unknown, -1 busy. Quiet only breaks a tie. */
+int roam_air_rank(const struct roam_air *air)
+{
+	if (roam_air_busy(air))
+		return -1;
+
+	if (air && air->util >= 0 && config.chan_util_val > 0 &&
+	    air->util <= config.chan_util_val)
+		return 1;
+
+	return 0;
+}
+
+/* The other AP wins a tie when it has more than max_station_diff fewer clients.
+ * Subtract the client only from the AP it is associated with. Two candidate
+ * APs are compared with on_cur false, so both counts stay whole. */
+bool roam_air_fewer_stations(const struct roam_air *cur, const struct roam_air *neu,
+			     bool on_cur)
+{
+	int own, other;
+
+	if (!config.use_station_count || !cur || !neu)
+		return false;
+
+	if (cur->stations < 0 || neu->stations < 0)
+		return false;
+
+	own = cur->stations;
+	if (on_cur && own > 0)
+		own--;
+	other = neu->stations;
+
+	return own - other > config.max_station_diff;
+}
+
+/* usteer: n_new + load_balancing_threshold <= n_cur. 0 disables it. */
+bool roam_air_lighter(const struct roam_air *cur, const struct roam_air *neu)
+{
+	if (!config.load_balancing_threshold || !cur || !neu)
+		return false;
+
+	if (cur->stations < 0 || neu->stations < 0)
+		return false;
+
+	return neu->stations + (int)config.load_balancing_threshold <= cur->stations;
+}
+
 static bool sta_should_leave(struct roam_sta *sta, struct roam_bss *bss,
 			     struct roam_bss *target)
 {
@@ -278,8 +399,33 @@ static bool sta_should_leave(struct roam_sta *sta, struct roam_bss *bss,
 
 	there = sta->band[target->band].signal;
 
+	/* 802.11b/g has no 6 GHz. Do not ask it to move there, even when 6 GHz
+	 * looks much stronger. */
+	if (target->band == BAND_6 && bss->band == BAND_LOW && !sta->band[bss->band].ht)
+		return false;
+
 	if (here != ROAMD_NO_SIGNAL && there - here >= config.rssi_diff)
 		return true;
+
+	/* Steer onto 6 GHz only when it is stronger than where the client is.
+	 * The 2.4→5 rule would move a client there while 6 GHz is the weaker band. */
+	if (target->band == BAND_6 && bss->band != BAND_6) {
+		if (there < config.rssi_low)
+			return false;
+
+		if (here == ROAMD_NO_SIGNAL)
+			return there >= config.rssi_good;
+
+		return there > here;
+	}
+
+	/* Do not steer a client off 6 GHz just because 5 GHz is good. */
+	if (bss->band == BAND_6 && want != BAND_6) {
+		if (here == ROAMD_NO_SIGNAL || here >= config.rssi_low)
+			return false;
+
+		return there > here;
+	}
 
 	if (bss->band == want) {
 		if (here == ROAMD_NO_SIGNAL || here >= config.rssi_low)
@@ -288,7 +434,7 @@ static bool sta_should_leave(struct roam_sta *sta, struct roam_bss *bss,
 		return there > here;
 	}
 
-	if (want == BAND_HIGH && !sta->band[bss->band].ht)
+	if (want == BAND_HIGH && bss->band == BAND_LOW && !sta->band[bss->band].ht)
 		return false;
 
 	if (there < config.rssi_good)
@@ -322,11 +468,16 @@ void roam_policy_run(struct roam_bss *bss)
 	if (!config.bss_transition || !config.band_steering || config.prefer == PREFER_NONE)
 		return;
 
-	target = roam_bss_target(bss);
+	target = roam_bss_steer_target(bss);
 	if (!target)
 		return;
 
 	avl_for_each_element(&roam_sta_tree, sta, avl) {
+		struct roam_air cur_air, neu_air;
+		bool signal_leave, leave, load_only = false;
+		int here, there, gain;
+		bool dying;
+
 		if (sta->bss != bss)
 			continue;
 
@@ -349,11 +500,51 @@ void roam_policy_run(struct roam_bss *bss)
 		if (!band_info_fresh(&sta->band[target->band], target->band))
 			policy_beacon_request(sta, bss, target, &beacon_budget);
 
-		if (!sta_should_leave(sta, bss, target))
+		roam_bss_air(bss, &cur_air);
+		roam_bss_air(target, &neu_air);
+		here = sta->band[bss->band].signal;
+		there = sta->band[target->band].signal;
+		dying = here != ROAMD_NO_SIGNAL && here < config.kick_rssi;
+		gain = (here == ROAMD_NO_SIGNAL || there == ROAMD_NO_SIGNAL) ? 0 : there - here;
+
+		signal_leave = sta_should_leave(sta, bss, target);
+		leave = signal_leave;
+
+		/* a small signal gain does not justify a busier channel */
+		if (leave && roam_air_busy(&neu_air) && !roam_air_busy(&cur_air) &&
+		    !dying && gain < config.rssi_diff)
+			leave = false;
+
+		/* a busy channel is a reason to ask for a quieter one */
+		if (!leave && roam_air_busy(&cur_air) && !roam_air_busy(&neu_air) &&
+		    band_info_fresh(&sta->band[target->band], target->band) &&
+		    there >= config.rssi_low &&
+		    (here == ROAMD_NO_SIGNAL || here - there < config.rssi_diff)) {
+			leave = true;
+			load_only = true;
+		}
+
+		if (!leave && roam_air_lighter(&cur_air, &neu_air) && !roam_air_busy(&neu_air) &&
+		    band_info_fresh(&sta->band[target->band], target->band) &&
+		    there >= config.rssi_low &&
+		    (here == ROAMD_NO_SIGNAL || there >= here)) {
+			leave = true;
+			load_only = true;
+		}
+
+		if (!leave)
 			continue;
 
+		if (roam_policy_rate_busy(sta->rx_rate_kbit, sta->rx_rate_known)) {
+			roam_log(ROAM_L_DEBUG,
+				 "roamd: %s receives %u Mbit/s on %s, not steering",
+				 sta->mac, sta->rx_rate_kbit / 1000, bss->ifname);
+			continue;
+		}
+
 		if (!sta->btm) {
-			if (config.allow_kick)
+			/* load only asks; it never disconnects */
+			if (signal_leave && !load_only && config.allow_kick)
 				roam_policy_kick(sta, bss);
 			continue;
 		}

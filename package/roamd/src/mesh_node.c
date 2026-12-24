@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <time.h>
 #include <dirent.h>
 #include <strings.h>
 #include <unistd.h>
@@ -88,11 +90,13 @@ static uint64_t bh_scan_at;
 static uint64_t weak_since;
 static uint64_t link_sample_at;
 static uint64_t rescan_at;
+static uint64_t upgrade_at;
 static uint64_t cable_since;
 static uint64_t cable_dropped_at;
 static uint64_t cable_penalty_until;
 static bool bh_scan_empty;
 static bool bh_scan_rescan;
+static bool bh_scan_upgrade;
 static bool bh_scan_move;
 static bool bh_want_search;
 static bool bh_weak_attach;
@@ -276,10 +280,10 @@ static bool node_wired_uplink(void);
 
 static const char *bh_radio(struct uci_context *ctx, struct uci_package *pkg, int band)
 {
-	static const char *const want[] = { "2g", "5g" };
+	static const char *const want[] = { "2g", "5g", "6g" };
 	struct uci_element *e;
 
-	if (band < 0 || band > 1)
+	if (band < 0 || band >= (int)ARRAY_SIZE(want))
 		return NULL;
 
 	uci_foreach_element(&pkg->sections, e) {
@@ -318,7 +322,11 @@ static bool bh_sta_apply(int band, const char *bssid, bool enabled)
 	uci_session_set(&u, MESH_BH_STA, "device", radio);
 	uci_session_set(&u, MESH_BH_STA, "mode", "sta");
 	uci_session_set(&u, MESH_BH_STA, "network", "lan");
-	uci_session_set(&u, MESH_BH_STA, "encryption", "psk2");
+	uci_session_set(&u, MESH_BH_STA, "encryption", band == BAND_6 ? "sae" : "psk2");
+	if (band == BAND_6)
+		uci_session_set(&u, MESH_BH_STA, "ieee80211w", "2");
+	else
+		uci_session_delete(&u, MESH_BH_STA, "ieee80211w");
 	uci_session_set(&u, MESH_BH_STA, "wds", "1");
 	uci_session_set(&u, MESH_BH_STA, "ssid", mesh.backhaul_ssid);
 	uci_session_set(&u, MESH_BH_STA, "key", mesh.backhaul_key);
@@ -335,7 +343,7 @@ static bool bh_sta_apply(int band, const char *bssid, bool enabled)
 	roam_network_reload();
 
 	roam_log(ROAM_L_INFO, "mesh: backhaul station %s on %s GHz",
-		 enabled ? "up" : "down", band ? "5" : "2.4");
+		 enabled ? "up" : "down", roam_band_name((enum roam_band)band));
 
 	return true;
 }
@@ -398,7 +406,17 @@ static const char *bh_owner(const struct bh_parent *p)
 	return p->chain[0] ? p->chain : MESH_CONTROLLER_OWNER;
 }
 
-static bool bh_radio_present[2];
+static bool bh_radio_present[BAND_MAX];
+
+static enum roam_band bh_parse_band(const char *band)
+{
+	if (band && !strcmp(band, "6"))
+		return BAND_6;
+	if (band && !strcmp(band, "5"))
+		return BAND_HIGH;
+
+	return BAND_LOW;
+}
 
 static void bh_parents_fill(void)
 {
@@ -422,8 +440,9 @@ static void bh_parents_fill(void)
 		*chain++ = '\0';
 		*band++ = '\0';
 
-		p->band = !strcmp(band, "5");
-		if (!bh_radio_present[p->band] || mesh_chain_has(chain, mesh.member_id))
+		p->band = bh_parse_band(band);
+		if (p->band < 0 || p->band >= BAND_MAX ||
+		    !bh_radio_present[p->band] || mesh_chain_has(chain, mesh.member_id))
 			continue;
 
 		snprintf(p->bssid, sizeof(p->bssid), "%s", tok);
@@ -443,12 +462,14 @@ static void bh_parents_load(void)
 {
 	struct uci_session u;
 
-	bh_radio_present[0] = false;
-	bh_radio_present[1] = false;
+	memset(bh_radio_present, 0, sizeof(bh_radio_present));
 
 	if (uci_session_open(&u, "wireless")) {
-		bh_radio_present[0] = bh_radio(u.ctx, u.pkg, 0) != NULL;
-		bh_radio_present[1] = bh_radio(u.ctx, u.pkg, 1) != NULL;
+		int band;
+
+		for (band = 0; band < BAND_MAX; band++)
+			bh_radio_present[band] = bh_radio(u.ctx, u.pkg, band) != NULL;
+
 		uci_session_close(&u);
 	}
 
@@ -709,6 +730,8 @@ static bool bh_scan_start(bool rescan)
 
 	bh_scan_heard = false;
 	bh_scan_rescan = rescan;
+	if (!rescan)
+		bh_scan_upgrade = false;
 	bh_scan_busy = true;
 
 	scan_pass(scan_first_done);
@@ -729,16 +752,45 @@ static enum bh_class bh_class(const struct bh_parent *p)
 	return bh_class_of(p->signal, p->samples > 1);
 }
 
-static int bh_band_pick(int i24, int i5)
+/* A faster band of the same parent wins when it is usable and not much weaker
+ * than the slower one. slow < 0 means there is no slower candidate. */
+static bool bh_faster_ok(int fast, int slow)
 {
-	if (i5 < 0)
-		return i24;
+	const struct bh_parent *f;
 
-	if (i24 < 0 || (bh_parents[i5].signal >= mesh.backhaul_min_signal &&
-			bh_parents[i5].signal >= bh_parents[i24].signal - mesh.backhaul_delta))
+	if (fast < 0)
+		return false;
+
+	f = &bh_parents[fast];
+	if (f->signal < mesh.backhaul_min_signal)
+		return false;
+
+	if (slow < 0)
+		return true;
+
+	return f->signal >= bh_parents[slow].signal - mesh.backhaul_delta;
+}
+
+static int bh_band_pick(int i24, int i5, int i6)
+{
+	int slow = i24;
+
+	if (i5 >= 0 && (slow < 0 || bh_parents[i5].signal > bh_parents[slow].signal))
+		slow = i5;
+
+	if (bh_faster_ok(i6, slow))
+		return i6;
+
+	if (bh_faster_ok(i5, i24))
 		return i5;
 
-	return i24;
+	if (i24 >= 0)
+		return i24;
+
+	if (i5 >= 0)
+		return i5;
+
+	return i6;
 }
 
 static bool bh_better(int a, int b)
@@ -770,7 +822,8 @@ static int bh_choose(bool allow_penalized)
 
 	for (i = 0; i < bh_parents_n; i++) {
 		bool skip = !allow_penalized && bh_penalized(bh_owner(&bh_parents[i]));
-		int i24 = -1, i5 = -1, pick;
+		int on_band[BAND_MAX] = { -1, -1, -1 };
+		int pick;
 
 		if (done[i])
 			continue;
@@ -783,15 +836,15 @@ static int bh_choose(bool allow_penalized)
 				continue;
 
 			done[j] = true;
-			if (skip || !p->samples)
+			if (skip || !p->samples || p->band < 0 || p->band >= BAND_MAX)
 				continue;
 
-			slot = p->band ? &i5 : &i24;
+			slot = &on_band[p->band];
 			if (*slot < 0 || p->signal > bh_parents[*slot].signal)
 				*slot = j;
 		}
 
-		pick = bh_band_pick(i24, i5);
+		pick = bh_band_pick(on_band[BAND_LOW], on_band[BAND_HIGH], on_band[BAND_6]);
 		if (pick >= 0 && bh_better(pick, best))
 			best = pick;
 	}
@@ -814,7 +867,7 @@ static void bh_attach(int idx, const char *why)
 		return;
 
 	roam_log(ROAM_L_INFO, "mesh: backhaul parent %s %s: %s GHz, %d dBm, %d hop(s) from the controller",
-		 p->bssid, why, p->band ? "5" : "2.4", p->signal, p->depth + 1);
+		 p->bssid, why, roam_band_name((enum roam_band)p->band), p->signal, p->depth + 1);
 
 	snprintf(bh_parent, sizeof(bh_parent), "%s", p->bssid);
 	snprintf(bh_parent_owner, sizeof(bh_parent_owner), "%s", bh_owner(p));
@@ -925,6 +978,7 @@ static void bh_scan_done(void)
 
 	if (bh_scan_move) {
 		bh_scan_move = false;
+		bh_scan_upgrade = false;
 
 		if (best >= 0)
 			bh_attach(best, "replaces a parent that is no longer allowed");
@@ -935,9 +989,16 @@ static void bh_scan_done(void)
 	}
 
 	if (bh_scan_rescan) {
+		bool upgrade = bh_scan_upgrade;
+
+		bh_scan_rescan = false;
+		bh_scan_upgrade = false;
+
 		if (bh_up && best >= 0 && bh_class(&bh_parents[best]) != BH_WEAK &&
-		    strcasecmp(bh_parents[best].bssid, bh_parent))
-			bh_attach(best, "gives a stronger link");
+		    strcasecmp(bh_parents[best].bssid, bh_parent) &&
+		    (!upgrade || bh_parents[best].band != BAND_LOW))
+			bh_attach(best, upgrade ? "moves to a wider band" : "gives a stronger link");
+
 		return;
 	}
 
@@ -970,6 +1031,39 @@ static void bh_weak_rescan(void)
 	rescan_at = roam_now;
 	bh_parents_load();
 	bh_scan_start(true);
+}
+
+/* A node that came up on 2.4 GHz because 5 GHz was missing from the first scan
+ * keeps looking. A usable 5 or 6 GHz parent is taken even while 2.4 is fine. */
+static void bh_low_upgrade(void)
+{
+	roam_time_update();
+
+	if (!bh_up || bh_band != BAND_LOW || contact_lost() || bh_scan_busy)
+		return;
+
+	if (upgrade_at && roam_now - upgrade_at < MESH_RESCAN_GAP)
+		return;
+
+	bh_parents_load();
+
+	/* No 5/6 GHz radio: do not consume the weak-link rescan gap. */
+	if (!bh_radio_present[BAND_HIGH] && !bh_radio_present[BAND_6]) {
+		upgrade_at = roam_now;
+		return;
+	}
+
+	if (rescan_at && roam_now - rescan_at < MESH_RESCAN_GAP) {
+		upgrade_at = rescan_at;
+		return;
+	}
+
+	upgrade_at = roam_now;
+	rescan_at = roam_now;
+	roam_log(ROAM_L_DEBUG, "mesh: backhaul is on 2.4 GHz, looking for a wider band");
+	bh_scan_upgrade = true;
+	if (!bh_scan_start(true))
+		bh_scan_upgrade = false;
 }
 
 static struct uloop_fd probe = { .fd = -1 };
@@ -1275,6 +1369,7 @@ static void node_watch(void)
 	relay = !bh_no_path();
 	link_led_set(!contact_lost());
 	bh_bss_ensure(relay);
+	bh_low_upgrade();
 
 	if (mesh.wifi_shutdown)
 		aps_ensure(relay);
@@ -1307,12 +1402,21 @@ static void bh_state_load(void)
 	if (sta && !roam_uci_bool(uci_lookup_option_string(u.ctx, sta, "disabled"))) {
 		const char *device = uci_lookup_option_string(u.ctx, sta, "device");
 		const char *bssid = uci_lookup_option_string(u.ctx, sta, "bssid");
-		const char *radio = bh_radio(u.ctx, u.pkg, 1);
+		int band;
 
 		snprintf(bh_parent, sizeof(bh_parent), "%s", bssid ? bssid : "");
 		bh_up = true;
 		bh_since = roam_now;
-		bh_band = device && radio && !strcmp(device, radio);
+		bh_band = BAND_LOW;
+
+		for (band = BAND_6; band >= BAND_LOW; band--) {
+			const char *radio = bh_radio(u.ctx, u.pkg, band);
+
+			if (device && radio && !strcmp(device, radio)) {
+				bh_band = band;
+				break;
+			}
+		}
 	}
 
 	uci_session_close(&u);
@@ -1780,6 +1884,7 @@ bool mesh_node_apply(struct blob_attr *msg)
 	if (strcmp(bh_parents_seen, mesh.backhaul_parents)) {
 		snprintf(bh_parents_seen, sizeof(bh_parents_seen), "%s", mesh.backhaul_parents);
 		bh_weak_rescan();
+		bh_low_upgrade();
 	}
 
 	return true;
@@ -1913,7 +2018,7 @@ static const char *node_uplink_band(void)
 	if (!cmd_line(cmd, freq, sizeof(freq)) || !freq[0])
 		return "";
 
-	return atoi(freq) < 3000 ? "2.4" : "5";
+	return roam_band_name(roam_band_from_freq(atoi(freq)));
 }
 
 static const char *node_connection(void)
@@ -2098,6 +2203,13 @@ bool mesh_node_steer(const char *macstr, const char *node, struct blob_attr *nei
 	if (!sta || !sta->bss || !roam_policy_can_steer(sta))
 		return false;
 
+	if (roam_policy_rate_busy(sta->rx_rate_kbit, sta->rx_rate_known)) {
+		roam_log(ROAM_L_DEBUG,
+			 "mesh: %s receives %u Mbit/s, not steering",
+			 sta->mac, sta->rx_rate_kbit / 1000);
+		return false;
+	}
+
 	if (!sta->btm) {
 		if (!config.allow_kick)
 			return false;
@@ -2172,12 +2284,113 @@ bool mesh_node_drop(const char *macstr)
 	return true;
 }
 
+static uint64_t mono_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static bool read_u64_file(const char *path, uint64_t *out)
+{
+	FILE *f = fopen(path, "r");
+	unsigned long long value;
+
+	if (!f)
+		return false;
+
+	if (fscanf(f, "%llu", &value) != 1) {
+		fclose(f);
+		return false;
+	}
+
+	fclose(f);
+	*out = value;
+
+	return true;
+}
+
+/* Byte counters on br-lan, turned into kbit/s from the previous sample. */
+static bool bridge_kbps(uint32_t *rx_kbps, uint32_t *tx_kbps)
+{
+	static uint64_t prev_rx, prev_tx, prev_ms;
+	static uint32_t last_rx, last_tx;
+	static bool have, ready;
+	char path[64];
+	uint64_t rx, tx, now, dt, rx_k, tx_k;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/rx_bytes", MESH_BRIDGE);
+	if (!read_u64_file(path, &rx))
+		return false;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/tx_bytes", MESH_BRIDGE);
+	if (!read_u64_file(path, &tx))
+		return false;
+
+	now = mono_ms();
+
+	if (!have || now <= prev_ms || rx < prev_rx || tx < prev_tx) {
+		prev_rx = rx;
+		prev_tx = tx;
+		prev_ms = now;
+		have = true;
+		ready = false;
+
+		return false;
+	}
+
+	dt = now - prev_ms;
+
+	if (dt < 200) {
+		if (!ready)
+			return false;
+
+		*rx_kbps = last_rx;
+		*tx_kbps = last_tx;
+
+		return true;
+	}
+
+	rx_k = (rx - prev_rx) * 8 / dt;
+	tx_k = (tx - prev_tx) * 8 / dt;
+
+	if (rx_k > UINT32_MAX)
+		rx_k = UINT32_MAX;
+	if (tx_k > UINT32_MAX)
+		tx_k = UINT32_MAX;
+
+	last_rx = (uint32_t)rx_k;
+	last_tx = (uint32_t)tx_k;
+	prev_rx = rx;
+	prev_tx = tx;
+	prev_ms = now;
+	ready = true;
+	*rx_kbps = last_rx;
+	*tx_kbps = last_tx;
+
+	return true;
+}
+
+static void bridge_rate_blob(struct blob_buf *b)
+{
+	uint32_t rx, tx;
+
+	if (!bridge_kbps(&rx, &tx))
+		return;
+
+	blobmsg_add_u32(b, "rx_kbps", rx);
+	blobmsg_add_u32(b, "tx_kbps", tx);
+}
+
 void mesh_self_info(struct blob_buf *b)
 {
 	struct sysinfo si;
 	char value[32];
 
 	node_identity_blob(b);
+	bridge_rate_blob(b);
 
 	if (!sysinfo(&si))
 		blobmsg_add_u32(b, "uptime", si.uptime);
@@ -2233,6 +2446,8 @@ void mesh_node_report(struct blob_buf *b)
 
 				blobmsg_add_u32(b, "signal", sta->band[sta->bss->band].signal);
 				blobmsg_add_string(b, "ssid", sta->bss->ssid);
+				if (sta->rx_rate_known)
+					blobmsg_add_u32(b, "rx_rate", sta->rx_rate_kbit);
 
 				for (band = 0; band < BAND_MAX; band++) {
 					uint32_t age = 0;
@@ -2241,11 +2456,9 @@ void mesh_node_report(struct blob_buf *b)
 					if (signal == ROAMD_NO_SIGNAL)
 						continue;
 
-					blobmsg_add_u32(b, band == BAND_LOW ?
-							"signal_24" : "signal_5",
+					blobmsg_add_u32(b, roam_signal_field(band, false),
 							(uint32_t)signal);
-					blobmsg_add_u32(b, band == BAND_LOW ?
-							"signal_24_age" : "signal_5_age", age);
+					blobmsg_add_u32(b, roam_signal_field(band, true), age);
 				}
 
 				node_measured_blob(b, sta);
@@ -2280,6 +2493,7 @@ void mesh_node_report(struct blob_buf *b)
 		}
 	}
 	blobmsg_close_array(b, clients);
+	bridge_rate_blob(b);
 	blobmsg_add_string(b, "connection", node_connection());
 	blobmsg_add_string(b, "seg_trunk", mesh_seg_node_trunk());
 	blobmsg_add_string(b, "seg_issue", mesh_seg_node_issue());

@@ -60,7 +60,17 @@ static const struct opt_desc opts[] = {
 	OPT("deny_time", OPT_U32, deny_time),
 	OPT("steer_retries", OPT_U32, steer_retries),
 	OPT("beacon_req_interval", OPT_U32, beacon_req_interval),
-	OPT("log_level", OPT_INT, log_level)
+	OPT("log_level", OPT_INT, log_level),
+	OPT("bandwidth_threshold", OPT_INT, bandwidth_threshold),
+	OPT("use_station_count", OPT_BOOL, use_station_count),
+	OPT("max_station_diff", OPT_INT, max_station_diff),
+	OPT("load_balancing_threshold", OPT_U32, load_balancing_threshold),
+	OPT("chan_util_val", OPT_INT, chan_util_val),
+	OPT("max_chan_util_val", OPT_INT, max_chan_util_val),
+	OPT("chan_util_avg_period", OPT_U32, chan_util_avg_period),
+	OPT("load_kick_threshold", OPT_U32, load_kick_threshold),
+	OPT("load_kick_min_clients", OPT_U32, load_kick_min_clients),
+	OPT("initial_connect_delay", OPT_U32, initial_connect_delay)
 };
 
 #undef OPT
@@ -90,11 +100,23 @@ static void roam_config_init(void)
 	config.age_time = 90000;
 	config.check_time[BAND_LOW] = 8000;
 	config.check_time[BAND_HIGH] = 4000;
+	config.check_time[BAND_6] = 4000;
 	config.poll_interval = 2000;
 	config.deny_time = 15000;
 	config.steer_retries = 3;
 	config.beacon_req_interval = 20000;
 	config.log_level = ROAM_L_INFO;
+
+	config.bandwidth_threshold = 6;
+	config.use_station_count = false;
+	config.max_station_diff = 1;
+	config.load_balancing_threshold = 0;
+	config.chan_util_val = 140;
+	config.max_chan_util_val = 170;
+	config.chan_util_avg_period = 3;
+	config.load_kick_threshold = 0;
+	config.load_kick_min_clients = 10;
+	config.initial_connect_delay = 0;
 }
 
 const char *uci_option_any(struct uci_context *ctx, struct uci_section *s, const char *name)
@@ -143,11 +165,27 @@ uint16_t roam_hash16(const char *s)
 
 static enum roam_prefer opt_to_prefer(const char *v)
 {
+	if (!strcmp(v, "6"))
+		return PREFER_6;
 	if (!strcmp(v, "5") || !strcmp(v, "high"))
 		return PREFER_HIGH;
 	if (!strcmp(v, "2") || !strcmp(v, "2.4") || !strcmp(v, "low"))
 		return PREFER_LOW;
 	return PREFER_NONE;
+}
+
+static const char *prefer_str(enum roam_prefer prefer)
+{
+	switch (prefer) {
+	case PREFER_6:
+		return "6";
+	case PREFER_HIGH:
+		return "5";
+	case PREFER_LOW:
+		return "2.4";
+	default:
+		return "none";
+	}
 }
 
 static void opt_apply(const struct opt_desc *o, const char *value)
@@ -202,7 +240,7 @@ enum roam_lock roam_device_lock(const uint8_t *addr)
 
 enum roam_band roam_locked_band(enum roam_lock lock)
 {
-	return lock == LOCK_LOW ? BAND_LOW : BAND_HIGH;
+	return lock == LOCK_LOW ? BAND_LOW : lock == LOCK_6 ? BAND_6 : BAND_HIGH;
 }
 
 static bool device_node_allowed(const struct roam_device *dev, const char *node_id)
@@ -238,6 +276,8 @@ enum roam_admit roam_admit(const uint8_t *addr, const char *node_id, enum roam_b
 
 static enum roam_lock opt_to_lock(const char *v)
 {
+	if (!strcmp(v, "6"))
+		return LOCK_6;
 	if (!strcmp(v, "5") || !strcmp(v, "high"))
 		return LOCK_HIGH;
 	if (!strcmp(v, "2") || !strcmp(v, "2.4") || !strcmp(v, "low"))
@@ -318,9 +358,7 @@ static void opt_value(const struct opt_desc *o, char *value, size_t len)
 		snprintf(value, len, "%s", (const char *)field);
 		break;
 	case OPT_PREFER:
-		snprintf(value, len, "%s",
-			 *(const enum roam_prefer *)field == PREFER_HIGH ? "5" :
-			 *(const enum roam_prefer *)field == PREFER_LOW ? "2.4" : "none");
+		snprintf(value, len, "%s", prefer_str(*(const enum roam_prefer *)field));
 		break;
 	}
 }
@@ -378,6 +416,25 @@ static void config_sanitize(void)
 		config.age_time = config.hold_time * 3;
 	if (!config.steer_retries)
 		config.steer_retries = 1;
+	if (config.bandwidth_threshold < 0)
+		config.bandwidth_threshold = 0;
+	if (config.max_station_diff < 1)
+		config.max_station_diff = 1;
+	if (config.chan_util_val < 0)
+		config.chan_util_val = 0;
+	if (config.chan_util_val > 255)
+		config.chan_util_val = 255;
+	if (config.max_chan_util_val < 0)
+		config.max_chan_util_val = 0;
+	if (config.max_chan_util_val > 255)
+		config.max_chan_util_val = 255;
+	if (config.chan_util_val && config.max_chan_util_val &&
+	    config.chan_util_val > config.max_chan_util_val)
+		config.max_chan_util_val = config.chan_util_val;
+	if (!config.chan_util_avg_period)
+		config.chan_util_avg_period = 1;
+	if (config.load_kick_threshold > 100)
+		config.load_kick_threshold = 100;
 }
 
 bool uci_session_open(struct uci_session *s, const char *package)
